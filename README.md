@@ -1,56 +1,86 @@
-# LMB-Minc · V10
+# LMB-Minc V10
 
-V10 最终版基于 V10.4。解压到新目录，运行 `start-portable.cmd`，并选择自己的游戏目录。请勿使用旧测试目录里的 `Start-V10.cmd`，该脚本会尝试恢复旧引擎。
+**Windows x64 · Direct3D 12 · 社区维护版**
 
-默认开启精确复制等待、队列快速轮询和显存驻留优先级管理。首次安装关闭性能悬浮窗与详细诊断。升级时请保留自己的配置，旧配置中的显式选项仍然有效。详见 [V10 变更及回退方式](FEATURES.md)。
+LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。V10 最终版沿用 V10.4 的引擎改动，重点优化城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
 
-**游戏性能与 DLSS 5 图形诊断** · Windows x64 · Direct3D 12
+[快速开始](#快速开始) · [V10 与 V9 的区别](#v10-与-v9-的区别) · [性能诊断](#性能诊断) · [源码构建](#源码构建) · [版本历史](#版本历史)
 
-LMB-Minc 是基于 LarpMoreBetter 0.8.1 的社区分支，为 Windows 上的 Xbox Series（GDK）游戏提供兼容运行环境。这个仓库按版本保留源码，方便比较渲染、显存管理和帧时间表现。
+## 快速开始
 
-在原图形启动器的 **Tools → Performance diagnostics** 打开诊断页。入口显示已开启的项目数。四项默认关闭，独立保存到 lmb.toml，下一次启动游戏时生效。日常启动保留普通错误日志。便携启动脚本只负责启动。
+1. 将 **LMB-Minc-V10-Win64** 发布包完整解压到新目录。GitHub 的 **Code → Download ZIP** 提供源码，需要先[编译打包](#源码构建)。
+2. 双击 `start-portable.cmd` 启动便携版。脚本会在当前目录下创建 `appdata`，用于存放便携环境的应用数据。
+3. 在图形启动器中选择自己的游戏目录，确认图形设置后启动游戏。首次安装默认关闭性能悬浮窗和详细诊断。
 
-| 启动器选项 | 记录内容 |
+> [!WARNING]
+> 从测试版升级时，请使用新包内的 `start-portable.cmd`。旧测试目录中的 `Start-V10.cmd` 会尝试恢复旧引擎。
+
+升级前请备份原有的 `lmb.toml`。如果沿用旧配置，手动设置的值仍会生效。想体验 V10 默认设置，可以先用新包启动，再逐项迁移个人设置。
+
+## V10 与 V9 的区别
+
+| 场景 | V10 的变化 |
 | --- | --- |
-| Game performance | 约每秒记录原生提交帧率、P50/P95/P99、慢帧、最慢帧绘制量和等待、提交准备、上传量、光追结构构建与更新、纹理创建、PSO 等待和显存预算 |
-| DLSS 5 neural rendering | NR 调用、失败、历史重置、最近失败码、最后一次调用后端和路径、深度输入和输出尺寸、CPU 调用平均和峰值耗时 |
-| DLSS quality changes | 保留 V9 的切档事件和切换前最多 30 帧、切换后 120 帧的数据 |
-| Detailed GPU timing | 图形和计算队列时间戳。与 DLSS 5 诊断同时启用时，另统计 NR 调用区间 GPU 耗时 |
+| 城区驾驶和地图加载 | 默认开启精确复制等待。GPU 队列只等待本次提交依赖的复制任务，依赖不明确时仍会完整等待。 |
+| 队列同步 | 默认先轮询内存值，最多持续 250 微秒，再进入休眠。这可能增加 CPU 占用。 |
+| 显存管理 | V9 在自动模式下仅对 10 GiB 及以上显卡启用驻留优先级。V10 将默认范围扩展到所有支持该功能的显卡，包括 6 GiB 和 8 GiB 型号。 |
+| DLSS 画质切换 | 内部渲染分辨率变化时，默认重新创建超分辨率实例。随后在常规清理周期内最多复查三次显存压力，只回收空闲资源。 |
+| 资源上传和光追 | 上传缓冲区优先利用剩余空间，光追加速结构的资源表改用哈希集合去重。 |
 
-## 使用方法
+实际表现取决于驱动、场景和显存压力。比较两个版本时，建议固定路线、画质和帧生成设置，同时观察基础帧率、P99 帧时间和长帧次数。
 
-点击 **Enable all** 或 **Disable all** 批量切换。轻量排查仅打开前两项，详细 GPU 计时可能影响帧率。保持画质不变，先在畅通路段行驶，再经过密集车流，最后回到畅通路段。每段约 30 秒，记下时间和是否切档。
+### 单独关闭优化
 
-退出游戏后，在下一次启动游戏前点击 **Export diagnostics ZIP**。压缩包保存在 logs 目录，完成后自动定位。它只包含最近一次 logs/play.log.err 中匹配的诊断行，不包括存档、配置或完整日志。**Open logs folder** 打开日志目录。仅启用切档追踪时需要实际切换画质才能产生该项样本。
+下面是新包 `lmb.toml` 中的默认值。排查问题时，在已有的 `[overrides]` 区段中将对应值改为 `"0"`，重启游戏后复测。每次只改一项，便于定位原因。
 
-可选分析工具在源码仓库。解压诊断包后执行 `node tools/perf-v9.cjs 日志文件路径`，按实际数据导出 `.perf.csv`、`.dlss5.csv`、`.queues.csv`。V9 切档样本在原始日志中查看。
+```toml
+[overrides]
+LARP_PRECISE_COPY_WAIT = "1"  # 精确复制等待
+LARP_FAST_VALUE_WATCH = "1"   # 队列快速轮询
+LARP_RESIDENCY_PRIORITY = "1" # 显存驻留优先级
+```
 
-## 统计口径
+**已知问题**
+V10.4 的可选 Frame Warp UAV 交换链测试在一台 RTX 5060 上返回 `DXGI_ERROR_INVALID_CALL`。关闭两项队列优化后仍能复现，对实际游戏的影响尚未确认。
 
-`V9 perf` 和 `V9 dlss5` 使用 seq 对齐。fps 不含插帧。ge40ms 和 ge50ms 分别统计至少 40 和 50 毫秒的帧间隔。delta_valid=false 表示首个窗口缺少增量基线。显存为瞬时值，-1 表示未知。gpu_wait_ms_avg 为提交端等待。
+## 性能诊断
 
-`V9 queues` 约每 5 秒汇总，图形和计算队列可能重叠。dlss5_samples 为零时没有可用计时。dlss5_gpu_ms_per_call 表示 NR 录制区间的平均 GPU 毫秒数，可能包含同步影响，不代表纯推理时间。calls=0 表示窗口内没有调用。NGX_FP8 表示使用 fp8 目录，openNR_FP16 表示社区直接后端。不直接测量车流量、整卡利用率或独立 RR 时间。诊断版未承诺提升帧率。
+在启动器中打开 **Tools → Performance diagnostics**，按需要勾选项目，下一次启动游戏时生效。V10 沿用 V9 的日志格式，日志中的 `V9` 前缀是正常现象。
 
-## 选择分支
+| 遇到的问题 | 建议开启 | 重点查看 |
+| --- | --- | --- |
+| 开车时偶发卡顿 | Game performance | 基础帧率、P95/P99 帧时间、长帧次数、资源上传和显存预算 |
+| DLSS 5 未按预期工作 | DLSS 5 neural rendering | 实际后端、调用次数、失败码和历史重置 |
+| 切换画质后掉帧 | DLSS quality changes | 切换前 30 帧和切换后 120 帧的数据，需要在游戏中实际切档 |
+| 需要定位 GPU 耗时 | Detailed GPU timing | 图形和计算队列计时。与 DLSS 5 诊断同时开启可记录神经渲染的 GPU 耗时 |
 
-各版本按顺序累积改动。点击版本号可切换到对应源码，具体设置见 [本版特性](FEATURES.md)。
+详细 GPU 计时可能影响帧率。复现问题后退出游戏，**在下次启动游戏前**点击 **Export diagnostics ZIP**，从 `logs` 目录取出压缩包。完成后可用 **Disable all** 关闭诊断，性能悬浮窗需单独设为 **Off**。
 
-| 分支 | 主要变化 |
-| --- | --- |
-| [V3](https://github.com/X-Minc/LMB-Minc/tree/V3) | DLSS SR 跨上下文复用 |
-| [V4](https://github.com/X-Minc/LMB-Minc/tree/V4) | 自适应显存管理 |
-| [V5](https://github.com/X-Minc/LMB-Minc/tree/V5) | 描述符读取等待调度 |
-| [V6](https://github.com/X-Minc/LMB-Minc/tree/V6) | 渲染临时纹理信息缓存 |
-| [V7](https://github.com/X-Minc/LMB-Minc/tree/V7) | PSO 编译队列扫描 |
-| [V8](https://github.com/X-Minc/LMB-Minc/tree/V8) | 自适应帧计时 |
-| [V9](https://github.com/X-Minc/LMB-Minc/tree/V9) | 游戏性能、DLSS 5 和切档诊断 |
-| [V10](https://github.com/X-Minc/LMB-Minc/tree/V10) **Final** | V10.4 / GPU queue, streaming, DLSS |
+<details>
+<summary>将日志导出为 CSV 并解读指标</summary>
 
-## 从源码构建并打包 V10
+解压诊断包，在源码根目录运行以下命令，将示例路径替换为实际日志路径。
 
-Windows x64，Node.js 20 或更新版本，无需 npm install。无需保存任何旧版 Minc ZIP。完整包需要自备两套模型。请先查看第 3 步中的下载来源。
+```powershell
+node tools/perf-v9.cjs "C:\logs\play.log.err"
+```
 
-### 1. 先检查本机环境
+工具按日志内容生成 `.perf.csv`、`.dlss5.csv` 和 `.queues.csv`。画质切换事件请查看原始日志。
+
+- `V9 perf` 与 `V9 dlss5` 可按 `seq` 对齐。`fps` 为基础帧率，`ge40ms` 和 `ge50ms` 分别统计耗时至少 40 毫秒和 50 毫秒的帧数。
+- `delta_valid=false` 表示缺少上一组数据。显存数值为采样时的瞬时值，`-1` 表示未知。
+- `V9 queues` 约每 5 秒汇总一次。图形与计算队列可并行执行，耗时不能直接相加。`dlss5_samples=0` 表示没有可用的计时样本。
+
+更多字段和诊断说明见 [FEATURES.md](FEATURES.md)。
+
+</details>
+
+## 源码构建
+
+需要 Windows x64、Git、Rustup、Node.js 20+、MSVC x64 和 Windows SDK（含 `dxc.exe`、`rc.exe`）。打包脚本直接使用 Node.js 内置模块，无需执行 `npm install`。
+
+<details>
+<summary>检查 Windows 开发环境及补装缺失工具</summary>
 
 在普通 PowerShell 中执行。默认只检查，不调用 WinGet。已有环境的机器看到 Git、Rustup、Node.js、MSVC、SDK 均为 OK 后直接继续。只有提示缺少工具时，才将 `$installMissing` 改为 `$true` 并重跑本段。安装后请重新打开 PowerShell。
 
@@ -88,59 +118,69 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 已有 Visual Studio 但缺少组件时，通过 Visual Studio Installer 修改现有实例，勾选 MSVC x64 和 Windows SDK。SDK 检查使用默认安装路径，自定义路径请在开发者终端用 `Get-Command dxc.exe,rc.exe` 确认。LLVM 可选，缺少 clang-cl 时会使用 Rust 解码器。仅在需要原生 Opus 且缺少 LLVM 时执行 `winget install -e --id LLVM.LLVM --no-upgrade`。
 
-### 2. 获取源码
+</details>
 
-在普通 PowerShell 中运行。已经进入本分支根目录时跳过克隆。请使用安装工具后重新打开的窗口。
+### 获取源码
+
+在 PowerShell 中执行以下命令。已有 V10 源码时，直接进入仓库根目录。
 
 ```powershell
-if (!(Test-Path .\apps\larp\Cargo.toml)) {
-    if (!(Test-Path .\LMB-Minc-V10\.git)) {
-        git clone --single-branch --branch V10 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V10
-        if ($LASTEXITCODE) { throw 'Clone failed' }
-    }
-    Set-Location LMB-Minc-V10
-}
-if ((git branch --show-current) -ne 'V10') { throw 'Wrong branch' }
-Get-Command node.exe,tar.exe,curl.exe
+git clone --single-branch --branch V10 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V10
+Set-Location LMB-Minc-V10
 ```
 
-### 3. 准备运行库
+只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/V10/`。制作完整便携包请继续以下步骤。
 
-只编译程序可以跳到第 4 步。完整包需要自行取得有权使用的两个模型。将它们按以下相对路径放在 `target\runtime-input` 下，或将 `LMB_MODEL_DIR` 设为包含这两个路径的目录。脚本不会下载模型。
+### 准备运行库和模型
 
-- `bin\dlssnr\fp8\nvngx_dlssnr.dll` 为 FP8。
-- `bin\dlss-nr-compat\nvngx_dlssnr.dll` 为社区 FP16。
+打包脚本按[运行库清单](packaging/minc/runtime.json)校验文件。请自行准备有权使用的两份模型，放入以下位置。脚本不会下载模型。
 
-其他文件按 [运行库清单](packaging/minc/runtime.json) 逐个检查。可以直接使用已有运行目录，路径应指向 bin 的上一级。只读取清单中的 DLL 和授权文件，不会读取旧 EXE 或打包个人设置。以下路径是可选项，按需设置，未设置时使用当前项目的 `target\runtime-input`。
+```text
+target/runtime-input/
+└── bin/
+    ├── dlssnr/fp8/nvngx_dlssnr.dll
+    └── dlss-nr-compat/nvngx_dlssnr.dll
+```
+
+启动器的 **Auto** 模式为 RTX 50 系列选择 FP8 模型，为 RTX 20、30、40 系列选择社区 FP16 模型。重启游戏后可通过诊断日志确认实际加载的后端。
+
+其他运行库优先从本地目录和 `target/minc-runtime` 缓存读取。缺少文件时，脚本会使用配置的 HTTPS 镜像，未配置镜像时则从上游 0.8.1 发布包提取。校验失败会中止打包。
+
+| 可选环境变量 | 用途 |
+| --- | --- |
+| `LMB_RUNTIME_DIR` | 指定本地运行库根目录，目录下应包含 `bin` |
+| `LMB_MODEL_DIR` | 单独指定模型根目录，保留上方的 `bin` 目录结构 |
+| `LMB_RUNTIME_URL` | 指定按清单路径提供非模型文件的 HTTPS 镜像根地址 |
+
+### 校验并打包
 
 ```powershell
-# $env:LMB_RUNTIME_DIR = Read-Host 'Local runtime root containing bin'
-# $env:LMB_MODEL_DIR = Read-Host 'Model root containing bin'
-# $env:LMB_RUNTIME_URL = Read-Host 'HTTPS directory containing bin'
 node packaging/minc/build.cjs --prepare
-```
-
-本地文件优先，其次是本仓库的 `target/minc-runtime` 缓存。设置 HTTPS 镜像后仅下载缺少的非模型文件，镜像应按清单路径提供原文件。镜像失败时停止。未配置镜像且本地运行库不全时，默认自动下载上游 0.8.1 发布包作为运行库来源，校验整包 SHA-256 后只提取缺少的清单项，再逐文件校验。上游无法访问时可使用本地目录或自有镜像。加 `--no-upstream` 可禁用上游整包下载。缺失或校验失败时不生成发布包。
-
-### 4. 编译并打包
-
-首次构建时 Rustup 按 rust-toolchain.toml 选择工具链，Cargo 使用两个工作区的锁文件及本机缓存，按需下载依赖。新目录通常仍需本地编译。下列命令会再次检查运行库，也可以直接执行而跳过单独的预检。
-
-```powershell
 node packaging/minc/build.cjs
 ```
 
-- 只生成三个程序时运行 `node packaging/minc/build.cjs --build-only`，输出在 `target/programs/V10/`。
-- 已准备好工具链和依赖时运行 `node packaging/minc/build.cjs --offline`，禁止运行库下载并使用 Cargo --frozen。Rustup 所需的工具链请提前安装。
-- 脚本依次编译 x86-64-v3、Zen 5 两种引擎和图形启动器，生成 BUILD.txt 和 SHA256SUMS.txt，再解压核验所有文件。结果位于 `target/dist/V10/` 下本次构建的独立子目录，包含 ZIP、同名特性 MD 和 ZIP.sha256。构建信息记录当前提交，发布前请确认工作区无未提交的源码改动。
-- 不要向仓库提交运行库或成品。实际使用与分发请遵守相应授权。
+第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、说明和 SHA-256 校验文件位于 `target/dist/V10/` 下本次构建的子目录。
 
-### openNR 模型选择
+- `--no-upstream` 禁止自动下载上游发布包。
+- `--offline` 禁止下载运行库，并使用 Cargo 的 `--frozen` 模式。请提前准备工具链、依赖缓存和运行库。
 
-在启动器中选择 **Auto**，RTX 50 系使用官方签名 FP8 模型，RTX 20、30、40 系使用指定 SHA-256 的社区 FP16 模型。请将两类模型分开放置，重启游戏后再确认实际加载结果。
+发布前请核对构建记录中的 Git 提交及工作区改动，并确认第三方文件的分发授权。请勿将运行库或模型提交到源码仓库。
 
-## 反馈与来源
+## 版本历史
 
-反馈问题时请注明分支、显卡、驱动、分辨率、帧生成方式及复现步骤。分享日志前请移除个人路径和账号信息。
+| 分支 | 主要变化 |
+| --- | --- |
+| [V3](https://github.com/X-Minc/LMB-Minc/tree/V3) | DLSS SR 跨上下文复用 |
+| [V4](https://github.com/X-Minc/LMB-Minc/tree/V4) | 自适应显存管理 |
+| [V5](https://github.com/X-Minc/LMB-Minc/tree/V5) | 描述符读取等待调度 |
+| [V6](https://github.com/X-Minc/LMB-Minc/tree/V6) | 渲染临时纹理信息缓存 |
+| [V7](https://github.com/X-Minc/LMB-Minc/tree/V7) | PSO 编译队列扫描 |
+| [V8](https://github.com/X-Minc/LMB-Minc/tree/V8) | 自适应帧计时 |
+| [V9](https://github.com/X-Minc/LMB-Minc/tree/V9) | 游戏性能、DLSS 5 和切档诊断 |
+| [V10](https://github.com/X-Minc/LMB-Minc/tree/V10) **Final** | 城区驾驶、显存管理与 DLSS 切档 |
 
-本分支基于 [LarpMoreBetter](https://github.com/larp-more-better/larp-more-better) 的 `82a3657`，包含 PR #444 和 openNR 相关改动。项目由 X-Minc 独立维护。许可证和第三方归属详见 [LICENSE](LICENSE) 与 [CREDITS.md](CREDITS.md)。
+## 问题反馈与致谢
+
+反馈问题时，请附上版本或提交号、显卡型号、驱动版本、分辨率、DLSS 档位、帧生成设置和复现步骤。分享日志前请检查并移除个人路径和账号信息。
+
+本分支由 X-Minc 独立维护，基于 [LarpMoreBetter](https://github.com/larp-more-better/larp-more-better) 的 `82a3657`，包含 PR #444 和 openNR 相关改动。许可证与第三方归属见 [LICENSE](LICENSE) 和 [CREDITS.md](CREDITS.md)。
