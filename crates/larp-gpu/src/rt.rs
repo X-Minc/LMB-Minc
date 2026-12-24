@@ -1538,9 +1538,10 @@ pub(super) enum LiveRanges {
 }
 
 fn build_live_chunk<'a>(iter: impl Iterator<Item = (&'a u64, &'a Structure)>) -> Option<Arc<LiveChunk>> {
-    let mut table: Vec<u64> = Vec::new();
-    let mut offsets: Vec<u32> = Vec::new();
-    let mut seen_ptrs: Vec<usize> = Vec::new();
+    let count = iter.size_hint().0;
+    let mut table = Vec::with_capacity(count * 2);
+    let mut offsets = Vec::with_capacity(count);
+    let mut seen_ptrs = std::collections::HashSet::new();
     let mut buffers: Vec<ID3D12Resource> = Vec::new();
     let mut leases: Vec<Arc<Lease>> = Vec::new();
     let mut spans: Vec<Arc<Span>> = Vec::new();
@@ -1562,8 +1563,7 @@ fn build_live_chunk<'a>(iter: impl Iterator<Item = (&'a u64, &'a Structure)>) ->
             spans.push(x.clone());
         }
         let raw = r.resource.as_raw() as usize;
-        if !seen_ptrs.contains(&raw) {
-            seen_ptrs.push(raw);
+        if seen_ptrs.insert(raw) {
             buffers.push(r.resource.clone());
         }
     }

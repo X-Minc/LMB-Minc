@@ -161,7 +161,7 @@ static RESET_REQUEST: AtomicUsize = AtomicUsize::new(0);
 static RENDER_THREAD: AtomicBool = AtomicBool::new(false);
 
 /// Monotonic generation counters for forced upscaler temporal-history resets ([`request_reset`]).
-/// When `LARP_HOT_SWAP_FILE` is unset, `RESET_REQ_GEN` stays 0 (single relaxed load on dispatch, zero RMW).
+/// Both ordinary DLSS scale transitions and live hot-swap requests advance this generation.
 static RESET_REQ_GEN: AtomicU64 = AtomicU64::new(0);
 static RESET_DONE_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -696,11 +696,120 @@ fn teardown_rr_globals() {
     reset_rr_denoising();
 }
 
+// Watch only the submissions already issued at the reset boundary. Never wait
+// for work the title has yet to submit, and never force a completion counter.
+static SCALE_RETIRE_TARGET: AtomicU64 = AtomicU64::new(0);
+
+static SCALE_RECHECKS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+// Runs after the one-second sweep throttle, never waits on a fence.
+pub(crate) fn recheck_scale_pressure() {
+    if SCALE_RECHECKS.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_err() { return; }
+    let Some(m) = crate::cardmem::figures_readonly(true) else { return };
+    if m.budget != 0 && m.used.saturating_add(256 << 20) >= m.budget {
+        let freed = trim_switch_spares();
+        tracing::info!(used_mib = m.used >> 20, budget_mib = m.budget >> 20,
+            freed_mib = freed >> 20, "V10.4 scale recheck");
+    }
+}
+
+fn switch_pressure(used: u64, budget: u64) -> bool {
+    budget != 0 && used.saturating_add(768 << 20) >= budget
+}
+
+fn trim_switch_spares() -> u64 {
+    let textures = crate::texheap::drain_spare(0);
+    let slabs = crate::heaps::drain_empty_card_heaps(0);
+    crate::card_pool::trim(0);
+    textures.saturating_add(slabs)
+}
+
+fn prepare_scale_change() {
+    if crate::host::host_if_initialized().is_none() { return; }
+    let (target, done) = crate::host::submissions();
+    let Some(mem) = crate::cardmem::figures_readonly(true) else { return };
+    let pressure = switch_pressure(mem.used, mem.budget);
+    let start = Instant::now();
+    if pressure {
+        while crate::host::finished() < target && start.elapsed() < Duration::from_millis(32) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let wait_us = start.elapsed().as_micros() as u64;
+    let finished = crate::host::finished();
+    let mut freed = 0;
+    if pressure {
+        // Only release-only entries whose fence has already passed. The
+        // submission thread retains ownership of all completion actions.
+        crate::host::release_switch_spares();
+        freed = trim_switch_spares();
+    }
+    SCALE_RECHECKS.store(3, Relaxed);
+    SCALE_RETIRE_TARGET.store(if pressure { target } else { 0 }, Ordering::Release);
+    let after = crate::cardmem::figures_readonly(true).map(|m| m.used >> 20);
+    tracing::info!(target, done, finished, wait_us, pressure, used_mib = mem.used >> 20,
+        budget_mib = mem.budget >> 20, freed_mib = freed >> 20, ?after,
+        "V10.2 scale preparation");
+}
+
+fn claim_switch_trim(ticket: &AtomicU64, finished: u64) -> bool {
+    let target = ticket.load(Ordering::Acquire);
+    target != 0 && finished >= target
+        && ticket.compare_exchange(target, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+// Called from the normal serialized sweep before its one-second throttle.
+pub(crate) fn trim_after_scale() {
+    if SCALE_RETIRE_TARGET.load(Relaxed) == 0
+        || !claim_switch_trim(&SCALE_RETIRE_TARGET, crate::host::finished()) { return; }
+    let Some(m) = crate::cardmem::figures_readonly(true) else { return };
+    let freed = if switch_pressure(m.used, m.budget) { trim_switch_spares() } else { 0 };
+    tracing::info!(used_mib = m.used >> 20, budget_mib = m.budget >> 20,
+        freed_mib = freed >> 20, "V10.2 scale follow-up");
+}
+
+#[test]
+fn v102_trim_waits_for_the_snapshot_only_once() {
+    let ticket = AtomicU64::new(17);
+    assert!(!claim_switch_trim(&ticket, 16));
+    assert!(claim_switch_trim(&ticket, 17));
+    assert!(!claim_switch_trim(&ticket, 18));
+    ticket.store(29, Relaxed);
+    assert!(!claim_switch_trim(&ticket, 23));
+    assert!(claim_switch_trim(&ticket, 30));
+    assert!(!switch_pressure(0, 0));
+    assert!(switch_pressure(6610 << 20, 7089 << 20));
+    assert!(!switch_pressure(5000 << 20, 7089 << 20));
+}
+
 static SCALE_SWEEPS: AtomicU32 = AtomicU32::new(0);
 
 fn scale_transition(old: u64, new: u64) -> bool {
     old != NOT_TAKEN && old != new && upscaler_of(old) == upscaler_of(new)
         && matches!(upscaler_of(new), DLSS | DLSS_RR)
+}
+
+// Allow two extra maintenance ticks only when GPU retirement lags the switch.
+fn extend_scale_cleanup(counter: &AtomicU32, pass: u32, pending: usize) {
+    if pass == 3 && pending == 0 {
+        // Never cancel a newer switch that rearmed the countdown.
+        let _ = counter.compare_exchange(2, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+#[test]
+fn v10_scale_cleanup_is_bounded_and_preserves_new_switches() {
+    let count = AtomicU32::new(2);
+    extend_scale_cleanup(&count, 3, 341);
+    assert_eq!(take_scale_sweep(&count), Some(2));
+    assert_eq!(take_scale_sweep(&count), Some(1));
+    assert_eq!(take_scale_sweep(&count), None);
+    count.store(4, Relaxed);
+    extend_scale_cleanup(&count, 3, 0);
+    assert_eq!(take_scale_sweep(&count), Some(4));
+    assert_eq!(take_scale_sweep(&count), Some(3));
+    extend_scale_cleanup(&count, 3, 0);
+    assert_eq!(take_scale_sweep(&count), None);
 }
 
 fn take_scale_sweep(counter: &AtomicU32) -> Option<u32> {
@@ -713,6 +822,8 @@ pub(crate) fn sweep_scale_change() {
         retire_feature(old.feature);
     }
     let Some(pass) = take_scale_sweep(&SCALE_SWEEPS) else { return };
+    let pending = crate::host::retired_waiting();
+    extend_scale_cleanup(&SCALE_SWEEPS, pass, pending);
     let Some(mem) = crate::cardmem::figures_readonly(true) else { return };
     let mut freed = 0;
     if mem.budget != 0 && mem.idle_trim_due() {
@@ -721,7 +832,7 @@ pub(crate) fn sweep_scale_change() {
         crate::card_pool::trim(0);
     }
     tracing::info!(pass, used_mib = mem.used >> 20, budget_mib = mem.budget >> 20,
-        empty_heap_mib = freed >> 20, pending = crate::host::retired_waiting(),
+        empty_heap_mib = freed >> 20, pending,
         created = CREATED.load(Relaxed), released = RELEASED.load(Relaxed), "DLSS scale memory");
 }
 
@@ -772,13 +883,17 @@ pub fn resetting() {
     let sr_changed = take_preset(&ASKED_SR_PRESET, &TAKEN_SR_PRESET);
     let rr_changed = take_preset(&ASKED_RR_PRESET, &TAKEN_RR_PRESET);
     let prev_taken = TAKEN.load(Relaxed);
-    if (prev_taken != asked || sr_changed || rr_changed) && crate::hot_swap::enabled() {
+    if scale_transition(prev_taken, asked)
+        || ((prev_taken != asked || sr_changed || rr_changed) && crate::hot_swap::enabled())
+    {
         RESET_REQ_GEN.fetch_add(1, Ordering::AcqRel);
     }
     if scale_transition(prev_taken, asked) {
+        prepare_scale_change();
         crate::host::reset_trace::arm();
-        // Two one-second sweeps allow late GPU completions without blocking the reset.
-        SCALE_SWEEPS.store(2, Ordering::Release);
+        crate::nrpresent::scale_changed();
+        // Two normal sweeps, plus up to two more if resources are still retiring.
+        SCALE_SWEEPS.store(4, Ordering::Release);
         tracing::info!(from = f32::from_bits(prev_taken as u32), to = f32::from_bits(asked as u32),
             created = CREATED.load(Relaxed), released = RELEASED.load(Relaxed), "DLSS scale change");
     }
@@ -2279,9 +2394,23 @@ static PENDING_SR: Mutex<Option<PendingSr>> = Mutex::new(None);
 static SR_PENDING: AtomicBool = AtomicBool::new(false);
 const SR_WINDOW: Duration = Duration::from_secs(2);
 
+// A scale change must start with a fresh SR feature by default. Keep the old
+// transfer path available for controlled comparisons against V9.
+fn sr_transfer_opt_in(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+#[test]
+fn v10_sr_reuse_requires_explicit_opt_in() {
+    for value in [None, Some(""), Some("0"), Some("invalid")] {
+        assert!(!sr_transfer_opt_in(value));
+    }
+    assert!(sr_transfer_opt_in(Some("1")));
+}
+
 fn sr_transfer_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("LARP_DLSS_SR_REUSE").as_deref() != Ok("0"))
+    *ENABLED.get_or_init(|| sr_transfer_opt_in(std::env::var("LARP_DLSS_SR_REUSE").ok().as_deref()))
 }
 
 fn take_pending_sr(expired_only: bool) -> Option<PendingSr> {

@@ -323,13 +323,22 @@ pub(crate) mod perf {
         }
         let timed = crate::cardzones::times();
         if timed {
-            crate::cardzones::own(list, ZONE);
+            if path == "present" {
+                // The presentation copy list is submitted as a layer, not a title list.
+                crate::cardzones::layer(&list.list, false, ZONE);
+            } else {
+                crate::cardzones::own(list, ZONE);
+            }
         }
         let start = std::time::Instant::now();
         let result = record();
         let us = start.elapsed().as_micros() as u64;
         if timed {
-            crate::cardzones::own(list, "layer: after DLSS5 EvaluateFeature");
+            if path == "present" {
+                crate::cardzones::layer_close(&list.list);
+            } else {
+                crate::cardzones::own(list, "layer: after DLSS5 EvaluateFeature");
+            }
         }
         let mut s = stats();
         s.add(us, reset, result);

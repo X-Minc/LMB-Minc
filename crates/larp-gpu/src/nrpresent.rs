@@ -332,9 +332,57 @@ struct Textures {
 }
 
 static RINGS: Mutex<Vec<Option<Textures>>> = Mutex::new(Vec::new());
-struct FeatureSlot { feature: Arc<crate::nr::Feature>, style: u32, preset: u32 }
+struct FeatureSlot { feature: Arc<crate::nr::Feature>, style: u32, preset: u32, render: [u32; 2] }
+
+fn nr_dimensions_changed(old: ([u32; 2], [u32; 2]), new: ([u32; 2], [u32; 2])) -> bool {
+    old != new
+}
+
+#[test]
+fn v10_nr_rebuilds_on_input_change_at_fixed_output() {
+    let q = ([1280, 720], [1920, 1080]);
+    let b = ([1120, 624], q.1);
+    assert!(nr_dimensions_changed(q, b));
+    assert!(nr_dimensions_changed(b, q));
+    assert!(!nr_dimensions_changed(q, q));
+    assert!(nr_dimensions_changed(q, (q.0, [2560, 1440])));
+}
 static FEATURE: Mutex<Option<FeatureSlot>> = Mutex::new(None);
 static LAST_TUNING: Mutex<Option<crate::nr::PresentTuning>> = Mutex::new(None);
+
+// Leave the SR image visible during the allocation spike. Slow title compute
+// passes do not warrant destroying a healthy NR feature a second time.
+static SWITCH: Mutex<Option<u64>> = Mutex::new(None);
+
+pub(crate) fn scale_changed() {
+    if asked() {
+        *SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::host::now_ms());
+    }
+}
+
+fn settling(elapsed: u64, pressure: impl FnOnce() -> bool) -> bool {
+    elapsed < 750 || (elapsed < 4000 && pressure())
+}
+
+fn bypass_for_switch() -> bool {
+    let mut guard = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(start) = *guard else { return false };
+    let elapsed = crate::host::now_ms().saturating_sub(start);
+    if settling(elapsed, || crate::cardmem::figures_readonly(true).is_some_and(|m| {
+        m.budget > 0 && m.used.saturating_add(384 << 20) > m.budget
+    })) { return true; }
+    *guard = None;
+    tracing::info!(elapsed, "V10.2 NR resumed");
+    false
+}
+
+#[test]
+fn v102_pressure_delay_is_bounded() {
+    assert!(settling(749, || false));
+    assert!(!settling(750, || false));
+    assert!(settling(3999, || true));
+    assert!(!settling(4000, || true));
+}
 
 pub(crate) fn clear() {
     let old = FEATURE.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -432,6 +480,7 @@ pub(crate) fn present(
     if inputs.serial != 0 && inputs.serial == LAST_SERIAL.load(Relaxed) {
         return None;
     }
+    if bypass_for_switch() { return None; }
     let tuning = crate::nr::present_tuning()?;
     // SAFETY: live resource.
     let desc = unsafe { shown.texture.GetDesc() };
@@ -454,7 +503,7 @@ pub(crate) fn present(
 
     let mut feat_guard = FEATURE.lock().unwrap_or_else(|e| e.into_inner());
     let remake = feat_guard.as_ref().is_none_or(|f| {
-        f.feature.output != size || f.style != tuning.style || f.preset != tuning.preset
+        nr_dimensions_changed((f.render, f.feature.output), (inputs.render, size)) || f.style != tuning.style || f.preset != tuning.preset
     });
     if remake {
         let made = {
@@ -465,8 +514,9 @@ pub(crate) fn present(
             OFF.store(true, Relaxed);
             return None;
         };
-        let slot = FeatureSlot { feature: Arc::new(made), style: tuning.style, preset: tuning.preset };
+        let slot = FeatureSlot { feature: Arc::new(made), style: tuning.style, preset: tuning.preset, render: inputs.render };
         if let Some(old) = feat_guard.replace(slot) {
+            tracing::info!(previous = ?old.render, current = ?inputs.render, "V10 NR feature replaced");
             crate::host::retire(old.feature);
         }
     }

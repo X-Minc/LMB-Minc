@@ -123,7 +123,7 @@ function compile(dest) {
   copy('launcher/target/release/larp-launcher.exe', join(dest, 'larp-launcher.exe'))
 }
 
-function assemble(work, sources, binaries, version, commit) {
+function assemble(work, sources, binaries, version, commit, launcherCommit = commit) {
   const stage = join(work, folder)
   for (const [file, src] of sources) {
     const target = join(stage, file)
@@ -143,7 +143,7 @@ function assemble(work, sources, binaries, version, commit) {
     'larp-launcher.exe': 'larp-launcher.exe'
   }
   const info = ['LarpMoreBetter 0.8.1 for Windows x64', 'version=0.8.1', 'branch=' + version,
-    'build_date=' + new Date().toISOString(), 'engine_commit=' + commit, 'launcher_commit=' + commit,
+    'build_date=' + new Date().toISOString(), 'engine_commit=' + commit, 'launcher_commit=' + launcherCommit,
     'cpu_variants=x86-64-v3,znver5', 'config_schema=1', 'shader_replace_files=0', 'sdk_layers_included=false']
   for (const [file, name] of Object.entries(programs)) {
     const target = join(stage, file)

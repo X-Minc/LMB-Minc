@@ -1,0 +1,7 @@
+[ui]
+perf_overlay = "off"
+
+[overrides]
+LARP_FAST_VALUE_WATCH = "1"
+LARP_PRECISE_COPY_WAIT = "1"
+LARP_RESIDENCY_PRIORITY = "1"

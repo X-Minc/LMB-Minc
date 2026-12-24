@@ -101,36 +101,22 @@ fn mode(value: Option<&std::ffi::OsStr>) -> Mode {
     }
 }
 
-fn decide(mode: Mode, dedicated: u64) -> Option<bool> {
-    match mode {
-        Mode::On => Some(true),
-        Mode::Off => Some(false),
-        Mode::Auto if dedicated == 0 => None,
-        Mode::Auto => Some(!crate::heaps::low_end(dedicated)),
-    }
+// Apply tiered priorities on every adapter unless explicitly disabled.
+// Unsupported D3D12 devices still fall back through SUPPORTED.
+fn decide(mode: Mode) -> bool {
+    mode != Mode::Off
 }
 
 #[inline]
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    static MODE: std::sync::LazyLock<Mode> =
-        std::sync::LazyLock::new(|| mode(std::env::var_os("LARP_RESIDENCY_PRIORITY").as_deref()));
-    if let Some(&on) = ON.get() {
-        return on;
-    }
-    let dedicated = match *MODE {
-        Mode::Auto => crate::host::host_if_initialized().map_or(0, crate::host::Host::adapter_memory),
-        Mode::On | Mode::Off => 0,
-    };
-    let Some(on) = decide(*MODE, dedicated) else {
-        return true;
-    };
     *ON.get_or_init(|| {
+        let mode = mode(std::env::var_os("LARP_RESIDENCY_PRIORITY").as_deref());
+        let on = decide(mode);
         tracing::info!(
             on,
-            mode = ?*MODE,
-            dedicated_mb = dedicated >> 20,
-            "residency: WDDM tiered residency priorities (LARP_RESIDENCY_PRIORITY=0|1|auto; auto is off under 10 GiB)"
+            ?mode,
+            "residency: WDDM tiered residency priorities (LARP_RESIDENCY_PRIORITY=0|1|auto; auto is on for all VRAM sizes)"
         );
         on
     })
@@ -813,24 +799,11 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_tags_from_10_gib_and_overrides_win_on_every_card() {
-        let gib = |n: u64| n << 30;
-        for (dedicated, auto) in [
-            (gib(6), false),
-            (gib(8), false),
-            (gib(10) - 1, false),
-            (gib(10), true),
-            (gib(12), true),
-            (gib(16), true),
-            (gib(32), true),
-        ] {
-            assert_eq!(decide(Mode::Auto, dedicated), Some(auto), "auto at {dedicated}");
-            assert_eq!(decide(Mode::On, dedicated), Some(true), "forced on at {dedicated}");
-            assert_eq!(decide(Mode::Off, dedicated), Some(false), "forced off at {dedicated}");
-        }
-        assert_eq!(decide(Mode::Auto, 0), None);
-        assert_eq!(decide(Mode::On, 0), Some(true));
-        assert_eq!(decide(Mode::Off, 0), Some(false));
+    fn priorities_default_on_and_allow_explicit_opt_out() {
+        assert!(decide(mode(None)));
+        assert!(decide(Mode::Auto));
+        assert!(decide(Mode::On));
+        assert!(!decide(Mode::Off));
     }
 
     fn enabled_on_card(name: &str, simulated_mb: &str, asked: Option<&str>, expected: bool) {
@@ -843,8 +816,18 @@ mod tests {
     }
 
     #[test]
-    fn auto_leaves_a_6_gib_card_to_wddm() {
-        enabled_on_card(concat!(module_path!(), "::auto_leaves_a_6_gib_card_to_wddm"), "6144", None, false);
+    fn default_tags_a_6_gib_card() {
+        enabled_on_card(concat!(module_path!(), "::default_tags_a_6_gib_card"), "6144", None, true);
+    }
+
+    #[test]
+    fn auto_tags_an_8_gib_card() {
+        enabled_on_card(concat!(module_path!(), "::auto_tags_an_8_gib_card"), "8192", Some("auto"), true);
+    }
+
+    #[test]
+    fn default_tags_a_7895_mib_card() {
+        enabled_on_card(concat!(module_path!(), "::default_tags_a_7895_mib_card"), "7895", None, true);
     }
 
     #[test]

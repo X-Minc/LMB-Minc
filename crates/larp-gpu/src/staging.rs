@@ -112,6 +112,13 @@ impl Staging {
         }
         let piece = len.max(1).next_multiple_of(16);
         if !self.has_room(piece) {
+            // Append to previously skipped tails without rewinding any in-flight arena.
+            if let Some(i) = self.arenas.iter().position(|slot| {
+                slot.as_ref().is_some_and(|a| a.used + piece <= ARENA)
+            }) {
+                self.current = Some(i);
+                return Ok(self.cut_current(piece));
+            }
             let finished = crate::host::finished();
             let free = self
                 .arenas

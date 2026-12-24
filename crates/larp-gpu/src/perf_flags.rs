@@ -474,11 +474,15 @@ pub(crate) fn fix_bound_split_render_res() -> bool {
 }
 
 /// Wait on the copy queue only up to the copies a submission names, and carry
-/// copy waits transitively across inter-queue fences (`LARP_PRECISE_COPY_WAIT`, default OFF).
+/// copy waits transitively across inter-queue fences (`LARP_PRECISE_COPY_WAIT`, default ON).
 #[inline]
 pub(crate) fn precise_copy_wait() -> bool {
+    #[cfg(test)]
+    if let Some(on) = forced_flag(PRECISE_COPY_WAIT) {
+        return on;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool_default_off(
+    env_bool(
         &ON,
         PRECISE_COPY_WAIT,
         "a host queue waits for the copy queue only up to the copies it names",
@@ -486,11 +490,15 @@ pub(crate) fn precise_copy_wait() -> bool {
 }
 
 /// Spin-poll the memory value a queue stands at for up to 250 us before
-/// falling back to 100 us sleeps (`LARP_FAST_VALUE_WATCH`, default OFF).
+/// falling back to 100 us sleeps (`LARP_FAST_VALUE_WATCH`, default ON).
 #[inline]
 pub(crate) fn fast_value_watch() -> bool {
+    #[cfg(test)]
+    if let Some(on) = forced_flag(FAST_VALUE_WATCH) {
+        return on;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool_default_off(
+    env_bool(
         &ON,
         FAST_VALUE_WATCH,
         "spin-poll the memory value a queue stands at before sleeping",
@@ -577,10 +585,10 @@ mod tests {
             assert!(flag_on_default_off(Some(OsStr::new(on))), "{on:?}");
         }
         if std::env::var_os(super::PRECISE_COPY_WAIT).is_none() {
-            assert!(!super::precise_copy_wait());
+            assert!(super::precise_copy_wait());
         }
         if std::env::var_os(super::FAST_VALUE_WATCH).is_none() {
-            assert!(!super::fast_value_watch());
+            assert!(super::fast_value_watch());
         }
         if std::env::var_os(super::INLINE_GFX_PIECES).is_none() {
             assert!(!super::inline_gfx_pieces());
@@ -984,8 +992,8 @@ pub(crate) fn snapshot() -> Vec<PerfFlagEntry> {
         PerfFlagEntry { name: "LARP_DESC_READ_YIELD", label: "short yield_now backoff before 1 ms sleep", default_on: true, value: desc_read_yield() },
         PerfFlagEntry { name: "LARP_ASYNC_METER", label: "async 5-second frame-meter writer thread", default_on: false, value: async_meter() },
         PerfFlagEntry { name: "LARP_FIX_BOUND_SPLIT_RENDER_RES", label: "live DLSS internal render res for smart_split", default_on: false, value: fix_bound_split_render_res() },
-        PerfFlagEntry { name: PRECISE_COPY_WAIT, label: "precise copy queue wait", default_on: false, value: precise_copy_wait() },
-        PerfFlagEntry { name: FAST_VALUE_WATCH, label: "spin-poll memory value watch", default_on: false, value: fast_value_watch() },
+        PerfFlagEntry { name: PRECISE_COPY_WAIT, label: "precise copy queue wait", default_on: true, value: precise_copy_wait() },
+        PerfFlagEntry { name: FAST_VALUE_WATCH, label: "spin-poll memory value watch", default_on: true, value: fast_value_watch() },
         PerfFlagEntry { name: INLINE_GFX_PIECES, label: "pieces copies on graphics queue", default_on: false, value: inline_gfx_pieces() },
         PerfFlagEntry { name: PLANE_MAIN_HEAP, label: "depth plane pass views in bound view heap", default_on: true, value: plane_main_heap() },
         PerfFlagEntry { name: "LARP_ECL_COALESCE", label: "ExecuteCommandLists coalescing", default_on: false, value: ecl_coalesce() },

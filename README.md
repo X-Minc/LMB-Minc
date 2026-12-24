@@ -1,4 +1,8 @@
-# LMB-Minc · V9
+# LMB-Minc · V10
+
+V10 最终版基于 V10.4。解压到新目录，运行 `start-portable.cmd`，并选择自己的游戏目录。请勿使用旧测试目录里的 `Start-V10.cmd`，该脚本会尝试恢复旧引擎。
+
+默认开启精确复制等待、队列快速轮询和显存驻留优先级管理。首次安装关闭性能悬浮窗与详细诊断。升级时请保留自己的配置，旧配置中的显式选项仍然有效。详见 [V10 变更及回退方式](FEATURES.md)。
 
 **游戏性能与 DLSS 5 图形诊断** · Windows x64 · Direct3D 12
 
@@ -27,15 +31,6 @@ LMB-Minc 是基于 LarpMoreBetter 0.8.1 的社区分支，为 Windows 上的 Xbo
 
 `V9 queues` 约每 5 秒汇总，图形和计算队列可能重叠。dlss5_samples 为零时没有可用计时。dlss5_gpu_ms_per_call 表示 NR 录制区间的平均 GPU 毫秒数，可能包含同步影响，不代表纯推理时间。calls=0 表示窗口内没有调用。NGX_FP8 表示使用 fp8 目录，openNR_FP16 表示社区直接后端。不直接测量车流量、整卡利用率或独立 RR 时间。诊断版未承诺提升帧率。
 
-## 已经安装旧版 V9？
-
-在原 V9 源码目录执行以下命令。更新前请保存未提交的修改。新版本可通过 Tools → Performance diagnostics 识别，产物文件名含 GamePerf-V9。
-
-~~~powershell
-git switch V9
-git pull --ff-only origin V9
-~~~
-
 ## 选择分支
 
 各版本按顺序累积改动。点击版本号可切换到对应源码，具体设置见 [本版特性](FEATURES.md)。
@@ -48,9 +43,10 @@ git pull --ff-only origin V9
 | [V6](https://github.com/X-Minc/LMB-Minc/tree/V6) | 渲染临时纹理信息缓存 |
 | [V7](https://github.com/X-Minc/LMB-Minc/tree/V7) | PSO 编译队列扫描 |
 | [V8](https://github.com/X-Minc/LMB-Minc/tree/V8) | 自适应帧计时 |
-| [V9](https://github.com/X-Minc/LMB-Minc/tree/V9) **当前** | 游戏性能、DLSS 5 和切档诊断 |
+| [V9](https://github.com/X-Minc/LMB-Minc/tree/V9) | 游戏性能、DLSS 5 和切档诊断 |
+| [V10](https://github.com/X-Minc/LMB-Minc/tree/V10) **Final** | V10.4 / GPU queue, streaming, DLSS |
 
-## 从源码构建并打包 V9
+## 从源码构建并打包 V10
 
 Windows x64，Node.js 20 或更新版本，无需 npm install。无需保存任何旧版 Minc ZIP。完整包需要自备两套模型。请先查看第 3 步中的下载来源。
 
@@ -98,13 +94,13 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 ```powershell
 if (!(Test-Path .\apps\larp\Cargo.toml)) {
-    if (!(Test-Path .\LMB-Minc-V9\.git)) {
-        git clone --single-branch --branch V9 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V9
+    if (!(Test-Path .\LMB-Minc-V10\.git)) {
+        git clone --single-branch --branch V10 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V10
         if ($LASTEXITCODE) { throw 'Clone failed' }
     }
-    Set-Location LMB-Minc-V9
+    Set-Location LMB-Minc-V10
 }
-if ((git branch --show-current) -ne 'V9') { throw 'Wrong branch' }
+if ((git branch --show-current) -ne 'V10') { throw 'Wrong branch' }
 Get-Command node.exe,tar.exe,curl.exe
 ```
 
@@ -134,9 +130,9 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-- 只生成三个程序时运行 `node packaging/minc/build.cjs --build-only`，输出在 `target/programs/V9/`。
+- 只生成三个程序时运行 `node packaging/minc/build.cjs --build-only`，输出在 `target/programs/V10/`。
 - 已准备好工具链和依赖时运行 `node packaging/minc/build.cjs --offline`，禁止运行库下载并使用 Cargo --frozen。Rustup 所需的工具链请提前安装。
-- 脚本依次编译 x86-64-v3、Zen 5 两种引擎和图形启动器，生成 BUILD.txt 和 SHA256SUMS.txt，再解压核验所有文件。结果位于 `target/dist/V9/` 下本次构建的独立子目录，包含 ZIP、同名特性 MD 和 ZIP.sha256。构建信息记录当前提交，发布前请确认工作区无未提交的源码改动。
+- 脚本依次编译 x86-64-v3、Zen 5 两种引擎和图形启动器，生成 BUILD.txt 和 SHA256SUMS.txt，再解压核验所有文件。结果位于 `target/dist/V10/` 下本次构建的独立子目录，包含 ZIP、同名特性 MD 和 ZIP.sha256。构建信息记录当前提交，发布前请确认工作区无未提交的源码改动。
 - 不要向仓库提交运行库或成品。实际使用与分发请遵守相应授权。
 
 ### openNR 模型选择

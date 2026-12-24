@@ -1540,6 +1540,7 @@ fn sweep() {
     tick();
     // Staged views, every few frames (`crate::descriptor::stage`).
     crate::descriptor::stage::sweep();
+    crate::dlss::trim_after_scale();
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
@@ -1550,6 +1551,7 @@ fn sweep() {
     {
         return;
     }
+    crate::dlss::recheck_scale_pressure();
     crate::dlss::sweep_scale_change();
     adaptive_memory::sweep();
     crate::pipeline::save_lists_soon();
@@ -2144,6 +2146,10 @@ pub(crate) fn reap_now<T: Send + 'static>(bytes: usize, object: T) {
 /// Objects [`retire`] dropped at once (no submission was running) and
 /// kept until a running submission finished, since the start.
 static RETIREMENTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+pub(crate) fn release_switch_spares() {
+    bury_released(finished());
+}
 
 pub(crate) fn drain_completed_retired() {
     bury_released(finished());

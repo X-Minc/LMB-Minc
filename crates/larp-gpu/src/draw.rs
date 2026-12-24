@@ -6221,10 +6221,9 @@ impl State {
             let mut whole = true;
             let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
             let mut count = 0;
-            for (slot, (view, &v)) in views.iter_mut().zip(&self.vertex).enumerate() {
-                if slots & 1 << slot == 0 {
-                    continue;
-                }
+            for slot in vertex_slots(slots) {
+                let view = &mut views[slot];
+                let v = self.vertex[slot];
                 count = slot + 1;
                 if v.address == 0 || v.size == 0 {
                     continue;
@@ -8543,7 +8542,13 @@ impl State {
             };
             !provenance.accesses_resources
         });
+        let asked = [x, y, z];
+        let groups = if threads { groups_of(p, asked) } else { asked };
+        let sample = if crate::host::reset_trace::enabled() {
+            p.stages.first().and_then(|stage| switch_trace::begin(&stage.shader.hash, groups))
+        } else { None };
         let bound = self.bind_with_dispatch_scope(list, p, true, resource_free);
+        drop(sample);
         if !self.post_bind_vignette_cb(list, p, true, bound) {
             note_dropped();
             return;
@@ -8575,8 +8580,6 @@ impl State {
         if flicker_enabled {
             self.flicker_compute_writer(list, p);
         }
-        let asked = [x, y, z];
-        let groups = if threads { groups_of(p, asked) } else { asked };
         let ([x, y, z], clamped) = clamp_direct_dispatch(groups, p.group_base.is_some());
         if clamped {
             once!(
@@ -14734,6 +14737,78 @@ impl<const N: usize> Default for TransientInput<N> {
     }
 }
 
+// Sample direct dispatches only. Reuse resolved texture bindings; never
+// dereference a title descriptor a second time for diagnostics.
+mod switch_trace {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+
+    const HASHES: [&str; 7] = [
+        "2f03a2df10503cef", "a25ed0e3d4d521ba", "2da4beb386509b77",
+        "8f9eb68d0c6dd5cf", "82a2ad6d07417d36", "9e096a1111c6faaa",
+        "6d7fe7745ab9c6d8",
+    ];
+    static NEXT: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    thread_local! { static SAMPLE: Cell<Option<(usize, u64, u8)>> = const { Cell::new(None) }; }
+
+    fn claim(next: &AtomicU64, now: u64) -> bool {
+        let deadline = next.load(Relaxed);
+        now >= deadline && next.compare_exchange(deadline, now.saturating_add(2000), Relaxed, Relaxed).is_ok()
+    }
+
+    pub(super) struct Sample;
+    impl Drop for Sample {
+        fn drop(&mut self) { SAMPLE.set(None); }
+    }
+
+    pub(super) fn begin(hash: &str, groups: [u32; 3]) -> Option<Sample> {
+        let index = HASHES.iter().position(|&h| hash == h)?;
+        let now = crate::host::now_ms();
+        if !claim(&NEXT[index], now) { return None; }
+        SAMPLE.set(Some((index, now, 0)));
+        tracing::info!(hash, now, ?groups, "V10.2 direct compute");
+        Some(Sample)
+    }
+
+    pub(super) fn texture(view: &'static str, resource: &ID3D12Resource) {
+        let Some((index, now, n)) = SAMPLE.get() else { return };
+        if n >= 12 { return; }
+        SAMPLE.set(Some((index, now, n+1)));
+        // SAFETY: the binding owns a live host texture for this call.
+        let d = unsafe { resource.GetDesc() };
+        use std::hash::{BuildHasher, RandomState};
+        static IDS: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
+        let ids = IDS.get_or_init(RandomState::new);
+        let heap = crate::texheap::heap_of(resource).map(|h| ids.hash_one(h));
+        let id = ids.hash_one(resource.as_raw() as usize);
+        tracing::info!(hash = HASHES[index], now, view, id, ?heap, width = d.Width,
+            height = d.Height, format = d.Format.0, "V10.2 compute texture");
+    }
+
+    #[test]
+    fn v102_sampling_is_bounded() {
+        let next = AtomicU64::new(0);
+        assert!(claim(&next, 0));
+        assert!(!claim(&next, 1999));
+        assert!(claim(&next, 2000));
+        assert!(!claim(&next, 2000));
+        assert!(begin("untracked", [1; 3]).is_none());
+    }
+}
+
+fn vertex_slots(mask: u32) -> impl Iterator<Item = usize> {
+    memo_writes(u64::from(mask))
+}
+
+#[test]
+fn v10_vertex_slots_preserve_sparse_layout_order() {
+    for mask in [0u32, 1, 0x8000_0001, 0x5555_aaaa, u32::MAX] {
+        assert!(vertex_slots(mask).eq((0..32).filter(|&i| mask & (1u32 << i) != 0)));
+    }
+}
+
 /// Traverse entries in layout order without visiting the ordinary nulls.
 fn memo_writes(mut mask: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
@@ -15912,6 +15987,7 @@ fn readable(
                 // also writes it (`CS_ScreenProbes_PrefilterRadianceMips`):
                 // the command's use of it is the write, as the console
                 // reads the memory as it is.
+                switch_trace::texture("SRV", &copy.texture);
                 let written_here = side.cast && CAST_USE.with_borrow_mut(|c| c.read(*resource));
                 if !written_here {
                     const SHADER_READ: u32 = 0x40 | 0x80;
@@ -15965,6 +16041,7 @@ fn readable(
                 crate::skinstat::written(*resource as usize, &d);
             }
             if let Some(copy) = &side.copy {
+                switch_trace::texture("UAV", &copy.texture);
                 list.uses(*resource as This, copy, UNORDERED_ACCESS);
                 match &side.twin {
                     // Unordered access to a depth texture is its colour
