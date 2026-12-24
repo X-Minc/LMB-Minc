@@ -2058,6 +2058,39 @@ const MAKING: u8 = 3;
 /// How far into either background lane to look past in-flight shader compiles.
 const SHADER_SCAN: usize = 256;
 
+// Adjacent PSOs often share a stage. Cache only exact hits for this scan:
+// the queue lock keeps the active compilation set fixed until pop returns.
+struct StageConflicts<'a> {
+    active: &'a [(usize, usize)],
+    last: Option<usize>,
+    enabled: bool,
+}
+
+impl StageConflicts<'_> {
+    fn contains(&mut self, key: usize) -> bool {
+        if self.last == Some(key) {
+            return true;
+        }
+        let hit = self.active.iter().any(|&(_, c)| c == key);
+        if hit && self.enabled {
+            self.last = Some(key);
+        }
+        hit
+    }
+}
+
+#[test]
+fn stage_conflicts_preserve_exact_keys_and_quad_variants() {
+    let active = [(0, 12), (2, 23), (1, 44)];
+    for enabled in [false, true] {
+        let mut scan = StageConflicts { active: &active, last: None, enabled };
+        for key in [12, 12, 13, 44, 22, 23, 23, 0, 12] {
+            assert_eq!(scan.contains(key), active.iter().any(|&(_, k)| k == key));
+        }
+        assert_eq!(scan.last, enabled.then_some(12));
+    }
+}
+
 struct Queue {
     compute_queued: VecDeque<Arc<Pending>>,
     queued: VecDeque<Arc<Pending>>,
@@ -2215,9 +2248,15 @@ impl Queue {
         if compiling.is_empty() {
             return lane.pop_front();
         }
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let mut conflicts = StageConflicts {
+            active: compiling,
+            last: None,
+            enabled: *ENABLED.get_or_init(|| std::env::var("LARP_PSO_SCAN_CACHE").as_deref() != Ok("0")),
+        };
         let at = lane.iter().take(SHADER_SCAN).position(|p| {
             p.queue_state.load(Ordering::Relaxed) == QUEUED
-                && !p.stage_keys().any(|k| compiling.iter().any(|&(_, c)| c == k))
+                && !p.stage_keys().any(|k| conflicts.contains(k))
         })?;
         lane.remove(at)
     }
