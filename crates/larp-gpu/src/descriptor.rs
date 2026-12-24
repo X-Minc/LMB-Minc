@@ -2615,6 +2615,37 @@ fn read_yield_budget(yield_mode: bool, wait_on_addr: bool) -> u32 {
     }
 }
 
+// Only shorten the retry ladder once a targeted wake is available.
+// Keep the full polling budget for platforms without WaitOnAddress.
+fn contention_yields(normal: u32, logical: usize, pending: u64) -> u32 {
+    let cap = if logical <= 4 { 1 } else if logical <= 8 || pending >= 3 { 2 } else { normal };
+    normal.min(cap)
+}
+
+fn scheduled_yields(yield_mode: bool, use_wait: bool) -> u32 {
+    let normal = read_yield_budget(yield_mode, use_wait);
+    if !use_wait || normal == 0 {
+        return normal;
+    }
+    static CPU: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let Some(logical) = *CPU.get_or_init(|| {
+        (std::env::var("LARP_ADAPTIVE_SCHEDULER").as_deref() != Ok("0"))
+            .then(crate::host::effective_frame_threads)
+    }) else { return normal };
+    let (started, finished) = crate::host::submissions();
+    contention_yields(normal, logical, started.saturating_sub(finished))
+}
+
+#[test]
+fn adaptive_scheduler_keeps_fallback_and_limits_contention() {
+    assert_eq!(scheduled_yields(true, false), READ_YIELDS);
+    assert_eq!(scheduled_yields(false, true), 0);
+    assert_eq!(contention_yields(4, 4, 0), 1);
+    assert_eq!(contention_yields(4, 8, 0), 2);
+    assert_eq!(contention_yields(4, 16, 0), 4);
+    assert_eq!(contention_yields(4, 16, 3), 2);
+}
+
 fn parse_desc_wait_on_addr(raw: Option<&str>) -> bool {
     !raw.map(str::trim).is_some_and(|v| {
         v == "0"
@@ -2848,7 +2879,7 @@ fn read_record_on_stripe<const N: usize>(handle: u64, yield_mode: bool, stripe: 
         } else {
             let use_wait = *wait_on_addr.get_or_insert_with(desc_wait_on_addr);
             if yields_left == u32::MAX {
-                yields_left = read_yield_budget(yield_mode, use_wait);
+                yields_left = scheduled_yields(yield_mode, use_wait);
             }
             if yields_left > 0 {
                 yields_left -= 1;
@@ -2890,7 +2921,7 @@ fn read_record_on_stripe<const N: usize>(handle: u64, yield_mode: bool, stripe: 
             } else {
                 spins_left = READ_SPINS;
                 backoff = 1;
-                yields_left = read_yield_budget(yield_mode, use_wait);
+                yields_left = scheduled_yields(yield_mode, use_wait);
                 spurious_seq = None;
                 spurious_count = 0;
                 #[cfg(test)]
@@ -2905,7 +2936,7 @@ fn read_record_on_stripe<const N: usize>(handle: u64, yield_mode: bool, stripe: 
                 hit_test_checkpoint(&TEST_AFTER_SLEEP);
                 spins_left = READ_SPINS;
                 backoff = 1;
-                yields_left = read_yield_budget(yield_mode, use_wait);
+                yields_left = scheduled_yields(yield_mode, use_wait);
                 timed_out_seq = None;
                 spurious_seq = None;
                 spurious_count = 0;
