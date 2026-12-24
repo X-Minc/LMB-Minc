@@ -49,33 +49,65 @@ $env:LARP_RESET_TRACE = "0"
 
 适用于 Windows x64。只编译 EXE 可跳过第 2、5 步。生成完整 ZIP 还需要自己保存的 **V9 原始发布包**，用于提供运行库、两套模型、配置、许可和启动脚本。仓库没有这些二进制文件，也没有配置下载地址。无需旧机器的 Cargo 缓存或本地打包脚本。
 
-### 1. 安装缺少的工具
+### 1. 先检查本机环境
 
-在管理员 PowerShell 中执行缺少的项目。已有 Visual Studio 时可通过安装器添加 C++ 桌面开发工作负载和 Windows SDK。LLVM 用于原生 Opus，找不到 clang-cl 时项目会回退到 Rust 解码器。
+在普通 PowerShell 中执行。默认只检查，不调用 WinGet。已有环境的机器看到 Git、Rustup、MSVC、SDK 均为 OK 后直接继续。只有提示缺少工具时，才将 `$installMissing` 改为 `$true` 并重跑本段。安装后请重新打开 PowerShell。
 
 ```powershell
-winget install -e --id Git.Git
-winget install -e --id Rustlang.Rustup
-winget install -e --id LLVM.LLVM
-winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
+$ErrorActionPreference = 'Stop'
+$installMissing = $false
+function Install-MissingTool([string]$id, [string[]]$extra = @()) {
+    if (!$installMissing) { Write-Warning "Missing: $id"; return }
+    winget install -e --id $id --no-upgrade @extra
+    if ($LASTEXITCODE -ne 0) { throw "Check installation: $id" }
+}
+$env:Path += ";$HOME\.cargo\bin;$env:ProgramFiles\Git\cmd;$env:ProgramFiles\LLVM\bin"
+if (!(Get-Command git.exe -ErrorAction SilentlyContinue)) { Install-MissingTool Git.Git }
+else { Write-Output 'Git OK' }
+if (!(Get-Command rustup.exe -ErrorAction SilentlyContinue)) { Install-MissingTool Rustlang.Rustup }
+else { Write-Output 'Rustup OK' }
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = $null
+if (Test-Path $vswhere) {
+    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (!$vs) { Write-Warning 'Modify Visual Studio: add MSVC x64 and Windows SDK' }
+    else { Write-Output "MSVC OK: $vs" }
+} else {
+    Install-MissingTool Microsoft.VisualStudio.2022.BuildTools @('--override','--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --add Microsoft.VisualStudio.Component.Windows11SDK.26100')
+}
+$sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxc.exe" -ErrorAction SilentlyContinue |
+    Where-Object { Test-Path "$($_.DirectoryName)\rc.exe" } | Select-Object -Last 1
+if ($sdk) { Write-Output "SDK OK: $($sdk.DirectoryName)" }
+else { Write-Warning 'Check Windows SDK (x64 dxc.exe and rc.exe)' }
+if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'Optional LLVM missing: Rust Opus fallback' }
 ```
 
-### 2. 从移动硬盘或共享目录复制原包
+已有 Visual Studio 但缺少组件时，通过 Visual Studio Installer 修改现有实例，勾选 MSVC x64 和 Windows SDK。SDK 检查使用默认安装路径，自定义路径请在开发者终端用 `Get-Command dxc.exe,rc.exe` 确认。LLVM 可选，缺少 clang-cl 时会使用 Rust 解码器。仅在需要原生 Opus 且缺少 LLVM 时执行 `winget install -e --id LLVM.LLVM --no-upgrade`。
 
-将 D:\releases 改成旧机器上 releases 目录在新机器上的实际挂载路径。校验失败请检查文件版本和完整性。
+### 2. 复用已校验的原包
+
+首次打包时将 D:\releases 改成原包所在的目录。已有匹配的本地副本时，本段会跳过复制，无需挂载旧磁盘。校验失败时请先检查文件，命令会保留原文件。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $source = 'D:\releases\V9\LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64.zip'
 $base = "$HOME\Downloads\LMB-V9-base.zip"
-New-Item -ItemType Directory -Force "$HOME\Downloads" | Out-Null
-if ((Get-FileHash -LiteralPath $source).Hash -ne 'f162b127ea2130d45e7b0847a726caf17a5f47c2c5153cbbc1ca32fc772070fd') { throw 'Wrong base ZIP' }
-Copy-Item -LiteralPath $source -Destination $base
+$expected = 'f162b127ea2130d45e7b0847a726caf17a5f47c2c5153cbbc1ca32fc772070fd'
+if (Test-Path -LiteralPath $base) {
+    if ((Get-FileHash -LiteralPath $base).Hash -ne $expected) { throw 'Check existing base ZIP' }
+    Write-Output "Reusing $base"
+} else {
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $expected) { throw 'Wrong source ZIP' }
+    New-Item -ItemType Directory -Force "$HOME\Downloads" | Out-Null
+    Copy-Item -LiteralPath $source -Destination $base
+}
 ```
 
 ### 3. 拉取源码并检查依赖
 
-安装完成后重新打开普通 PowerShell，在同一个新窗口中依次执行第 3 至 5 步。已有 V9 源码时直接进入仓库根目录，跳过 git clone 及其后的 Assert-BuildExit 和 Set-Location。
+在同一个普通 PowerShell 窗口中依次执行第 3 至 5 步。已有 V9 工作区时从仓库根目录开始，否则在准备存放源码的父目录运行。以下命令复用当前用户的 Rust 工具链和 Cargo 缓存，仅补装缺失的指定工具链或组件。
+
+新目录一般需要重新编译。看到 `Compiling` 表示本地编译，`Downloading` 才表示下载。这里只检查两个程序的构建依赖，跳过全工作区的 `cargo fetch`。离线检查通过时使用 `--frozen`，失败时使用 `--locked` 允许 Cargo 按需联网。若锁文件不匹配，构建仍会停止。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -85,29 +117,49 @@ $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.
 if (!$vs) { throw 'Missing MSVC x64' }
 Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
 Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
-$env:Path = "$env:ProgramFiles\LLVM\bin;$env:Path"
+$env:Path += ";$HOME\.cargo\bin;$env:ProgramFiles\Git\cmd;$env:ProgramFiles\LLVM\bin"
 $env:DXC = (Get-Command dxc.exe).Source
 Get-Command git.exe,rustup.exe,cl.exe,link.exe,rc.exe,dxc.exe,tar.exe
 if (Get-Command clang-cl.exe -ErrorAction SilentlyContinue) { Get-Command llvm-lib.exe }
-git clone --single-branch --branch V9 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V9
-Assert-BuildExit
-Set-Location LMB-Minc-V9
+if (!(Test-Path .\apps\larp\Cargo.toml)) {
+    if (!(Test-Path .\LMB-Minc-V9\.git)) {
+        git clone --single-branch --branch V9 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V9
+        Assert-BuildExit
+    }
+    Set-Location LMB-Minc-V9
+}
 $root = $PWD.Path
 if ((git branch --show-current) -ne 'V9') { throw 'Wrong branch' }
 $commit = git rev-parse HEAD
 Assert-BuildExit
 $triple = 'x86_64-pc-windows-msvc'
-rustup toolchain install 1.98.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
+$toolchain = "1.98.1-$triple"
+$installed = rustup toolchain list
 Assert-BuildExit
+if (!($installed -match "^$toolchain(\s|$)")) {
+    rustup toolchain install $toolchain --profile minimal --component rustfmt,clippy
+    Assert-BuildExit
+}
+$components = rustup component list --installed --toolchain $toolchain
+Assert-BuildExit
+foreach ($component in 'rustfmt','clippy') {
+    if ($components -notcontains "$component-$triple") {
+        rustup component add --toolchain $toolchain $component
+        Assert-BuildExit
+    }
+}
 rustc -Vv
 Assert-BuildExit
-cargo fetch --locked --target $triple
-Assert-BuildExit
+function Get-CargoOptions([string]$package) {
+    cargo tree --locked --offline -p $package --target $triple --edges normal,build > $null
+    if ($LASTEXITCODE -eq 0) { return '--frozen' }
+    Write-Warning "Offline check failed for $package. Cargo may use the network."
+    return '--locked'
+}
+$engineMode = Get-CargoOptions larp
 Push-Location launcher
-try {
-    cargo fetch --locked --target $triple
-    Assert-BuildExit
-} finally { Pop-Location }
+try { $launcherMode = Get-CargoOptions larp-launcher } finally { Pop-Location }
+Write-Output "Engine $engineMode / Launcher $launcherMode"
 ```
 
 ### 4. 编译两个引擎和图形启动器
@@ -120,14 +172,14 @@ $oldFlags = $env:RUSTFLAGS
 try {
     foreach ($cpu in 'x86-64-v3','znver5') {
         $env:RUSTFLAGS = "-C target-cpu=$cpu"
-        cargo build --locked --release --target $triple -p larp --bin larp --target-dir "$root\target"
+        cargo build $engineMode --release --target $triple -p larp --bin larp --target-dir "$root\target"
         Assert-BuildExit
         Copy-Item "$root\target\$triple\release\larp.exe" "$out\$cpu.exe"
     }
 } finally { $env:RUSTFLAGS = $oldFlags }
 Push-Location launcher
 try {
-    cargo build --locked --release -p larp-launcher --bin larp-launcher --target-dir "$root\launcher\target"
+    cargo build $launcherMode --release -p larp-launcher --bin larp-launcher --target-dir "$root\launcher\target"
     Assert-BuildExit
     Copy-Item .\target\release\larp-launcher.exe $out
 } finally { Pop-Location }
