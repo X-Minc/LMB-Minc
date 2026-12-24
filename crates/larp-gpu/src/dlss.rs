@@ -776,6 +776,7 @@ pub fn resetting() {
         RESET_REQ_GEN.fetch_add(1, Ordering::AcqRel);
     }
     if scale_transition(prev_taken, asked) {
+        crate::host::reset_trace::arm();
         // Two one-second sweeps allow late GPU completions without blocking the reset.
         SCALE_SWEEPS.store(2, Ordering::Release);
         tracing::info!(from = f32::from_bits(prev_taken as u32), to = f32::from_bits(asked as u32),

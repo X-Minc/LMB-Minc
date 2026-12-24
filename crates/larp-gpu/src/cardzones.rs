@@ -117,7 +117,7 @@ static TIMES_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::n
 #[cold]
 #[inline(never)]
 fn init_times() -> bool {
-    let on = std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0");
+    let on = std::env::var("LARP_CARD_TIMES").map_or_else(|_| crate::host::reset_trace::enabled(), |value| !value.is_empty() && value != "0");
     TIMES_STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
     on
 }

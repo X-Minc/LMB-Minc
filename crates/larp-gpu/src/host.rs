@@ -1139,6 +1139,150 @@ fn sweep_before_submit(late: bool, stages: &mut slow_submit::Stages) {
     }
 }
 
+pub(crate) mod reset_trace {
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    };
+
+    pub(crate) fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("LARP_RESET_TRACE").as_deref() != Ok("0"))
+    }
+
+    const BEFORE: usize = 30;
+    const AFTER: usize = 120;
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    static PRESENT: AtomicU64 = AtomicU64::new(0);
+    static XEFG: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn arm() {
+        if enabled() {
+            let id = GENERATION.fetch_add(1, Relaxed) + 1;
+            tracing::info!(id, "V9 reset trace armed");
+        }
+    }
+
+    pub(super) fn measure<T>(xefg: bool, f: impl FnOnce() -> T) -> T {
+        if !enabled() {
+            return f();
+        }
+        let begin = std::time::Instant::now();
+        let value = f();
+        let counter = if xefg { &XEFG } else { &PRESENT };
+        counter.fetch_add(begin.elapsed().as_micros() as u64, Relaxed);
+        value
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Sample {
+        frame: u64,
+        gap_us: u32,
+        before_call_us: Option<u64>,
+        present_us: u64,
+        xefg_markers_us: u64,
+        submit_wait_us: u64,
+        outstanding: u64,
+        pso_us: u64,
+        fg: u32,
+        memory_mib: Option<[u64; 3]>,
+    }
+
+    #[derive(Default)]
+    struct Window {
+        id: u64,
+        remaining: usize,
+        history: std::collections::VecDeque<Sample>,
+    }
+
+    impl Window {
+        fn record(&mut self, id: u64, sample: Sample, mut emit: impl FnMut(i32, Sample)) {
+            if id != self.id {
+                self.id = id;
+                self.remaining = AFTER;
+                for (i, old) in self.history.iter().enumerate() {
+                    emit(i as i32 - self.history.len() as i32, *old);
+                }
+            }
+            if self.remaining != 0 {
+                emit((AFTER - self.remaining) as i32, sample);
+                self.remaining -= 1;
+            }
+            if self.history.len() == BEFORE {
+                self.history.pop_front();
+            }
+            self.history.push_back(sample);
+        }
+    }
+
+    pub(super) fn end(gap_us: u32, submit_wait_us: u64, pso_us: u64, fg: u32) {
+        if !enabled() {
+            return;
+        }
+        static WINDOW: OnceLock<Mutex<Window>> = OnceLock::new();
+        let (start, done) = super::submissions();
+        let before = larp_core::flight::last_cpu_ms();
+        let sample = Sample {
+            frame: crate::frame::current(),
+            gap_us,
+            before_call_us: (before > 0.0).then_some((before * 1000.0).round() as u64),
+            present_us: PRESENT.swap(0, Relaxed),
+            xefg_markers_us: XEFG.swap(0, Relaxed),
+            submit_wait_us,
+            outstanding: start.saturating_sub(done),
+            pso_us,
+            fg,
+            memory_mib: crate::cardmem::figures_readonly(false)
+                .map(|m| [m.used >> 20, m.budget >> 20, m.non_local[1] >> 20]),
+        };
+        let mut state = WINDOW
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let id = GENERATION.load(Relaxed);
+        state.record(id, sample, |offset, s| {
+            tracing::info!(id, offset, frame = s.frame, gap_us = s.gap_us,
+                before_call_us = ?s.before_call_us, present_us = s.present_us,
+                xefg_markers_us = s.xefg_markers_us, submit_wait_us = s.submit_wait_us,
+                outstanding = s.outstanding, pso_us = s.pso_us, fg = s.fg,
+                memory_mib = ?s.memory_mib, "V9 reset sample");
+        });
+    }
+
+    #[test]
+    fn reset_window_retains_baseline_and_rearms() {
+        let mut w = Window::default();
+        let mut seen = Vec::new();
+        for frame in 0..200 {
+            let sample = Sample {
+                frame,
+                gap_us: 0,
+                before_call_us: None,
+                present_us: 0,
+                xefg_markers_us: 0,
+                submit_wait_us: 0,
+                outstanding: 0,
+                pso_us: 0,
+                fg: 0,
+                memory_mib: None,
+            };
+            let id = if frame < 40 {
+                0
+            } else if frame < 198 {
+                1
+            } else {
+                2
+            };
+            w.record(id, sample, |offset, s| seen.push((offset, s.frame)));
+        }
+        assert_eq!(seen.len(), BEFORE + AFTER + BEFORE + 2);
+        assert_eq!(seen[0], (-30, 10));
+        assert_eq!(seen[149], (119, 159));
+        assert_eq!(seen[150], (-30, 168));
+        assert_eq!(seen.last(), Some(&(1, 199)));
+    }
+}
+
 mod adaptive_memory {
     use std::sync::{Mutex, OnceLock};
 
@@ -22025,6 +22169,7 @@ impl Meter {
             static PREV_CARD_IDLE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let wait_now = TOTAL_SUBMISSION_GPU_WAIT_US.load(Ordering::Relaxed);
             let wait_delta = wait_now.saturating_sub(PREV_SUB_GPU_WAIT_US.swap(wait_now, Ordering::Relaxed));
+            reset_trace::end(interval_us, wait_delta, pso_delta, fg_state);
             let idle_now = TOTAL_CARD_IDLE_US.load(Ordering::Relaxed);
             let idle_delta = idle_now.saturating_sub(PREV_CARD_IDLE_US.swap(idle_now, Ordering::Relaxed));
             if interval_us > 0 && crate::pipeline::making() == 0 {
@@ -24388,7 +24533,7 @@ impl Host {
                     crate::slfg::before_present(prep, [width, height])
                 } else {
                     if xefg {
-                        crate::xefg::before_present();
+                        reset_trace::measure(true, crate::xefg::before_present);
                     }
                     None
                 };
@@ -24404,7 +24549,7 @@ impl Host {
                     });
                     if copied {
                         larp_core::flight::note_present_call();
-                        let hr = turn.present_swap_chain(|| p.swap_chain.Present(sync_interval, flags));
+                        let hr = turn.present_swap_chain(|| reset_trace::measure(false, || p.swap_chain.Present(sync_interval, flags)));
                         presented(hr);
                         turn.presented();
                         hr
@@ -24414,7 +24559,7 @@ impl Host {
                     }
                 } else {
                     larp_core::flight::note_present_call();
-                    let hr = self.with_present(|| p.swap_chain.Present(sync_interval, flags));
+                    let hr = self.with_present(|| reset_trace::measure(false, || p.swap_chain.Present(sync_interval, flags)));
                     presented(hr);
                     hr
                 };
