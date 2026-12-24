@@ -273,6 +273,101 @@ fn give_up(why: String) {
 static FEATURE: AtomicU32 = AtomicU32::new(0);
 static RUNS: AtomicU64 = AtomicU64::new(0);
 
+/// CPU recording and GPU timestamp samples are intentionally separate. A successful
+/// EvaluateFeature only means that the command recording succeeded.
+pub(crate) mod perf {
+    use super::*;
+    pub(crate) fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var("LARP_DLSS5_TRACE").map_or_else(|_| crate::host::perf_trace::enabled(), |v| v == "1"))
+    }
+
+    pub(crate) const ZONE: &str = "layer: V9 DLSS5 EvaluateFeature";
+
+    #[derive(Default)]
+    struct Stats {
+        calls: u64,
+        failures: u64,
+        resets: u64,
+        sum_us: u64,
+        max_us: u64,
+        last_failure: u32,
+        path: &'static str,
+        backend: &'static str,
+        input: [u32; 2],
+        output: [u32; 2],
+    }
+
+    impl Stats {
+        fn add(&mut self, us: u64, reset: bool, result: u32) {
+            self.calls += 1;
+            self.resets += u64::from(reset);
+            self.sum_us += us;
+            self.max_us = self.max_us.max(us);
+            if !succeeded(result) {
+                self.failures += 1;
+                self.last_failure = result;
+            }
+        }
+    }
+
+    static STATS: OnceLock<Mutex<Stats>> = OnceLock::new();
+    fn stats() -> std::sync::MutexGuard<'static, Stats> {
+        STATS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn evaluate(list: &HostList, feature: &Feature, path: &'static str, input: [u32; 2],
+        reset: bool, record: impl FnOnce() -> u32) -> u32 {
+        if !enabled() {
+            return record();
+        }
+        let timed = crate::cardzones::times();
+        if timed {
+            crate::cardzones::own(list, ZONE);
+        }
+        let start = std::time::Instant::now();
+        let result = record();
+        let us = start.elapsed().as_micros() as u64;
+        if timed {
+            crate::cardzones::own(list, "layer: after DLSS5 EvaluateFeature");
+        }
+        let mut s = stats();
+        s.add(us, reset, result);
+        s.path = path;
+        s.backend = if feature.direct.is_some() {
+            "openNR_FP16"
+        } else if selection().is_some_and(|m| m.dir.ends_with("fp8")) {
+            "NGX_FP8"
+        } else {
+            "NGX"
+        };
+        s.input = input;
+        s.output = feature.output;
+        result
+    }
+
+    pub(crate) fn report(seq: u64) {
+        let s = std::mem::take(&mut *stats());
+        let path = if s.calls == 0 { "none" } else { s.path };
+        let backend = if s.calls == 0 { "none" } else { s.backend };
+        tracing::info!(target: "larp_gpu::perf",
+            "V9 dlss5 seq={seq} calls={} failed={} resets={} last_failure=0x{:08x} last_path={path} last_backend={backend} depth={}x{} output={}x{} cpu_record_us_avg={:.1} cpu_record_us_max={}",
+            s.calls, s.failures, s.resets, s.last_failure, s.input[0], s.input[1], s.output[0], s.output[1],
+            s.sum_us as f64 / s.calls.max(1) as f64, s.max_us);
+    }
+
+    #[test]
+    fn v9_dlss5_counts_failed_records_and_resets() {
+        let mut s = Stats::default();
+        s.add(18, true, 1);
+        s.add(22, false, 0xbad00001);
+        assert_eq!((s.calls, s.failures, s.resets, s.last_failure), (2, 1, 1, 0xbad00001));
+        assert_eq!((s.sum_us, s.max_us), (40, 22));
+        let _ = std::mem::take(&mut s);
+        assert_eq!(s.calls, 0);
+    }
+}
+
 pub(crate) struct Feature {
     direct: Option<Arc<direct::Session>>,
     pub(crate) handle: usize,
@@ -696,8 +791,10 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, ngx: &Ngx,
         map.set_i32(c"DLSSNR.Style", (live(4, s.model as f32).round() as i32).clamp(0, 2));
         map.set_i32(c"DLSSNR.UseAutoMask", i32::from(auto_mask));
         // SAFETY: open host list, live feature, and parameter map under NGX lock.
-        list.foreign(|| unsafe {
-            (feature.evaluator(ngx))(raw, feature.handle as *const c_void, map.params, std::ptr::null())
+        perf::evaluate(list, &feature, "upscale", frame.render, frame.reset, || {
+            list.foreign(|| unsafe {
+                (feature.evaluator(ngx))(raw, feature.handle as *const c_void, map.params, std::ptr::null())
+            })
         })
     };
     crate::barriers::record_textures(l, &[read_back]);

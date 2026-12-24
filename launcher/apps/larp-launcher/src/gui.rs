@@ -176,6 +176,51 @@ const PAGEFILE_SETTINGS: u32 = 2057;
 const MFG_INSTALL: u32 = 2058;
 const MFG_REMOVE: u32 = 2059;
 const HEALTH_ROW: u32 = 2060;
+const DIAG_PAGE: u32 = 2061;
+const DIAG_FIRST: u32 = 2062;
+const DIAG_LAST: u32 = 2065;
+const DIAG_ALL: u32 = 2066;
+const DIAG_NONE: u32 = 2067;
+const DIAG_EXPORT: u32 = 2068;
+
+fn diagnostic_flags(cfg: &LmbConfig) -> [bool; 4] {
+    frontier::DIAGNOSTIC_KEYS.map(|key| cfg.overrides.get(key).is_some_and(|v| v == "1"))
+}
+
+fn export_diagnostics(root: &Path) -> Result<PathBuf> {
+    use std::io::{BufRead, BufReader, Write};
+    let source = core::inside(root, Path::new("logs/play.log.err"))?;
+    let input = fs::File::open(&source).context("No session log yet. Enable diagnostics and play first.")?;
+    let dir = core::inside(root, Path::new("logs"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+    let mut archive = zip::ZipWriter::new(tmp.as_file_mut());
+    archive.start_file("play.log.err", zip::write::SimpleFileOptions::default())?;
+    let mut found = false;
+    let mut line = Vec::new();
+    let mut reader = BufReader::new(input);
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        let text = String::from_utf8_lossy(&line);
+        if ["V9 perf ", "V9 dlss5 ", "V9 queues ", "V9 reset sample", "V9 reset trace armed"]
+            .iter().any(|tag| text.contains(tag)) {
+            found = true;
+            archive.write_all(&line)?;
+        } else if ["driving telemetry {", "the card's time by what ran (LARP_CARD_TIMES)",
+                    "XeSS frame generation:", "DLSS scale change", "times between presents over"]
+            .iter().any(|tag| text.contains(tag)) {
+            if text.contains("the card's time by what ran (LARP_CARD_TIMES)") {
+                found = true;
+            }
+            archive.write_all(&line)?;
+        }
+        line.clear();
+    }
+    ensure!(found, "No diagnostic samples in the last session. Enable recording and play first.");
+    archive.finish()?;
+    let path = dir.join(format!("LMB-V9-Diagnostics-{}.zip", core::nonce()));
+    tmp.persist_noclobber(&path)?;
+    Ok(path)
+}
+
 const MFG_DOWNLOAD: u32 = 2080;
 const ACH_ITEM_BASE: u32 = 2100;
 const CHOICE: u32 = 2700;
@@ -195,6 +240,7 @@ pub(crate) enum Page {
     Shader,
     Saves,
     Snapshots,
+    Diagnostics,
     Overlay,
     Experimental,
     PreLaunch,
@@ -205,7 +251,7 @@ impl Page {
     fn tab(self) -> Option<usize> {
         match self {
             Self::Achievements => Self::Home.tab(),
-            Self::Shader | Self::Saves | Self::Snapshots => Self::Tools.tab(),
+            Self::Shader | Self::Saves | Self::Snapshots | Self::Diagnostics => Self::Tools.tab(),
             page => PAGES.iter().position(|candidate| *candidate == page),
         }
     }
@@ -285,6 +331,7 @@ enum Job {
     Cleaned(u64),
     Steam,
     Report(PathBuf),
+    PerformanceZip(PathBuf),
     Heap(nv_heap::Record, Option<String>),
     LargePages(Result<large_pages::EnableOutcome, String>),
     Pagefile(Result<pagefile::FixOutcome, String>),
@@ -1667,6 +1714,7 @@ impl AppState {
             Page::Saves => SAVE_BACKUP,
             Page::Launching => CANCEL,
             Page::Crash => CRASH,
+            Page::Diagnostics => DIAG_FIRST,
             Page::Snapshots => BACK,
         };
         self.springs.remove(&900);
@@ -1840,6 +1888,10 @@ impl AppState {
                 self.check_steam();
                 self.first_steam = false;
                 self.toast("Added to Steam · Start Steam again".into(), None)
+            }
+            Job::PerformanceZip(p) => {
+                self.toast("Diagnostics ZIP saved in logs".into(), None);
+                return Ok(Action::Reveal(p));
             }
             Job::Report(p) => {
                 self.toast(format!("Report saved · {}", p.display()), None);
@@ -3072,7 +3124,7 @@ impl AppState {
             BACK if self.page == Setup(1) && !self.cfg.meta.setup_done => return Ok(Action::Quit),
             BACK => self.goto(match self.page {
                 Setup(n) if n > 1 => Setup(n - 1),
-                Shader | Saves | Snapshots | Overlay => Tools,
+                Shader | Saves | Snapshots | Overlay | Diagnostics => Tools,
                 _ => Home,
             }),
             PLAY | DONE => {
@@ -3352,6 +3404,28 @@ impl AppState {
                 self.start("Restoring saves", move |_| {
                     Ok(Job::Imported(saves::restore_backup(&root, &tid, &dir)?))
                 })?;
+            }
+            DIAG_PAGE => self.goto(Diagnostics),
+            DIAG_FIRST..=DIAG_LAST | DIAG_ALL | DIAG_NONE => {
+                self.save_now("Performance diagnostics", |cfg| {
+                    let mut flags = diagnostic_flags(cfg);
+                    match id {
+                        DIAG_ALL => flags.fill(true),
+                        DIAG_NONE => flags.fill(false),
+                        _ => flags[(id - DIAG_FIRST) as usize] ^= true,
+                    }
+                    for (key, on) in frontier::DIAGNOSTIC_KEYS.into_iter().zip(flags) {
+                        if on {
+                            cfg.overrides.insert(key.into(), "1".into());
+                        } else {
+                            cfg.overrides.remove(key);
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            DIAG_EXPORT => {
+                self.start("Exporting diagnostics", move |_| Ok(Job::PerformanceZip(export_diagnostics(&root)?)))?;
             }
             LOGS => {
                 let dir = core::inside(&root, Path::new("logs"))?;

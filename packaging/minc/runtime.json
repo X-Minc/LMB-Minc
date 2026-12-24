@@ -1,6 +1,6 @@
 {
   "version": "V9",
-  "name": "LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64",
+  "name": "LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-GamePerf-V9-Win64",
   "upstream": {
     "url": "https://github.com/larp-more-better/larp-more-better/releases/download/v0.8.1/LarpMoreBetter-0.8.1.zip",
     "sha256": "4366518eda1362ad040477a591da75699098dbb70355e000490974cc29d7c724"

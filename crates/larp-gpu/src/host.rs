@@ -1139,6 +1139,96 @@ fn sweep_before_submit(late: bool, stages: &mut slow_submit::Stages) {
     }
 }
 
+/// Aggregate existing counters on the meter's one-second boundary, independently of DLSS resets.
+pub(crate) mod perf_trace {
+    pub(crate) fn enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("LARP_PERF_TRACE").as_deref() == Ok("1"))
+    }
+
+    #[derive(Default)]
+    pub(super) struct Window {
+        gaps: Vec<u32>,
+        worst: [u64; 5],
+        previous: Option<[u64; 4]>,
+        seq: u64,
+    }
+
+    fn counters() -> [u64; 4] {
+        let [builds, updates, ..] = crate::rt::driving_counts();
+        let [made, _] = crate::texevents::made_counts();
+        [builds, updates, made, crate::pipeline::make::blocked_us()]
+    }
+
+    fn delta(prev: &mut Option<[u64; 4]>, now: [u64; 4]) -> Option<[u64; 4]> {
+        prev.replace(now).map(|old| std::array::from_fn(|i| now[i].saturating_sub(old[i])))
+    }
+
+    impl Window {
+        pub(super) fn frame(&mut self, gap: u32, draws: u64, wait: u64, pso: u64, fg: u32) {
+            if gap == 0 {
+                return;
+            }
+            self.gaps.push(gap);
+            if u64::from(gap) > self.worst[0] {
+                self.worst = [u64::from(gap), draws, wait, pso, u64::from(fg)];
+            }
+        }
+
+        fn summarize(&mut self) -> [u32; 5] {
+            self.gaps.sort_unstable();
+            let n = self.gaps.len();
+            let percentile = |p: usize| self.gaps.get((n * p).div_ceil(100).saturating_sub(1)).copied().unwrap_or(0);
+            let over = |us| (n - self.gaps.partition_point(|&gap| gap < us)) as u32;
+            [percentile(50), percentile(95), percentile(99), over(40_000), over(50_000)]
+        }
+
+        pub(super) fn report(&mut self, frames: f64, elapsed: std::time::Duration, draws: f64, cpu: f64, wait: f64, upload: f64) {
+            let counts = enabled().then(|| delta(&mut self.previous, counters())).flatten();
+            let [builds, updates, made, pso] = counts.unwrap_or_default();
+            let [p50, p95, p99, ge40, ge50] = self.summarize();
+            let [max, worst_draws, worst_wait, worst_pso, fg] = std::mem::take(&mut self.worst);
+            let gaps = self.gaps.len();
+            self.gaps.clear();
+            self.seq += 1;
+            if crate::nr::perf::enabled() {
+                crate::nr::perf::report(self.seq);
+            }
+            if !enabled() {
+                return;
+            }
+            let mem = crate::cardmem::figures_readonly(false);
+            let (used, budget, shared) = mem.map_or((-1, -1, -1), |m| {
+                ((m.used >> 20) as i64, (m.budget >> 20) as i64, (m.non_local[1] >> 20) as i64)
+            });
+            let fps = frames / elapsed.as_secs_f64();
+            let (sent, done) = super::submissions();
+            let pending = sent.saturating_sub(done);
+            tracing::info!(target: "larp_gpu::perf",
+                "V9 perf seq={} frames={frames:.0} window_ms={:.1} fps={fps:.2} gaps={gaps} p50_us={p50} p95_us={p95} p99_us={p99} max_us={max} ge40ms={ge40} ge50ms={ge50} \
+                 draws_avg={draws:.1} prep_ms_avg={cpu:.3} gpu_wait_ms_avg={wait:.3} upload_mb_avg={upload:.3} pending={pending} \
+                 delta_valid={} rt_builds={builds} rt_updates={updates} tex_made={made} pso_wait_us={pso} \
+                 used_mib={used} budget_mib={budget} shared_mib={shared} worst_draws={worst_draws} worst_wait_us={worst_wait} worst_pso_us={worst_pso} worst_fg_code={fg}",
+                self.seq, elapsed.as_secs_f64() * 1000.0, counts.is_some());
+        }
+    }
+
+    #[test]
+    fn v9_perf_window_tracks_same_frame_and_exact_boundaries() {
+        let mut w = Window::default();
+        assert_eq!(w.summarize(), [0; 5]);
+        for t in [0, 33_334, 50_000, 39_999, 40_000] {
+            w.frame(t, u64::from(t) + 1, 2, 3, 4);
+        }
+        assert_eq!(w.summarize(), [39_999, 50_000, 50_000, 2, 1]);
+        assert_eq!(w.worst, [50_000, 50_001, 2, 3, 4]);
+        let mut prev = None;
+        assert_eq!(delta(&mut prev, [10, 20, 30, 40]), None);
+        assert_eq!(delta(&mut prev, [12, 24, 0, 40]), Some([2, 4, 0, 0]));
+        assert_eq!(delta(&mut prev, [13, 25, 3, 43]), Some([1, 1, 3, 3]));
+    }
+}
+
 pub(crate) mod reset_trace {
     use std::sync::{
         Mutex, OnceLock,
@@ -1147,7 +1237,7 @@ pub(crate) mod reset_trace {
 
     pub(crate) fn enabled() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var("LARP_RESET_TRACE").as_deref() != Ok("0"))
+        *ON.get_or_init(|| std::env::var("LARP_RESET_TRACE").map_or_else(|_| super::perf_trace::enabled(), |v| v == "1"))
     }
 
     const BEFORE: usize = 30;
@@ -22065,6 +22155,7 @@ struct Meter {
     /// that only that line takes are divided by. `frames` is the last
     /// second's, and the line is logged every fifth second.
     line_frames: u64,
+    perf: perf_trace::Window,
     drawn: u64,
     logged: std::time::Instant,
     /// When the frame before was presented, and the times between
@@ -22083,6 +22174,7 @@ impl Meter {
         Meter {
             since: now,
             frames: 0,
+            perf: perf_trace::Window::default(),
             line_frames: 0,
             drawn: crate::draw::drawn(),
             logged: now,
@@ -22169,6 +22261,9 @@ impl Meter {
             static PREV_CARD_IDLE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let wait_now = TOTAL_SUBMISSION_GPU_WAIT_US.load(Ordering::Relaxed);
             let wait_delta = wait_now.saturating_sub(PREV_SUB_GPU_WAIT_US.swap(wait_now, Ordering::Relaxed));
+            if perf_trace::enabled() {
+                self.perf.frame(interval_us, frame_draws, wait_delta, pso_delta, fg_state);
+            }
             reset_trace::end(interval_us, wait_delta, pso_delta, fg_state);
             let idle_now = TOTAL_CARD_IDLE_US.load(Ordering::Relaxed);
             let idle_delta = idle_now.saturating_sub(PREV_CARD_IDLE_US.swap(idle_now, Ordering::Relaxed));
@@ -22220,6 +22315,9 @@ impl Meter {
             let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
             PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
         });
+        if perf_trace::enabled() || crate::nr::perf::enabled() {
+            self.perf.report(frames, elapsed, draws, cpu, gpu, copy_mb);
+        }
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });

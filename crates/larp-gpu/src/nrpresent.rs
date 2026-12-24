@@ -525,7 +525,9 @@ pub(crate) fn present(
         map.set_resource(c"DLSSNR.Color", proxy.as_raw());
         map.set_resource(c"DLSSNR.Output", model.as_raw());
         // SAFETY: open list, live feature and map under NGX lock.
-        list.foreign(|| unsafe { (slot.feature.evaluator(ngx))(list.list.as_raw(), handle, map.params, std::ptr::null()) })
+        crate::nr::perf::evaluate(list, &slot.feature, "present", inputs.render, inputs.reset || first || tuning_changed, || {
+            list.foreign(|| unsafe { (slot.feature.evaluator(ngx))(list.list.as_raw(), handle, map.params, std::ptr::null()) })
+        })
     };
     record_textures(&list.list, &[model_common, model_read, resolved_uav]);
     if succeeded(result) {

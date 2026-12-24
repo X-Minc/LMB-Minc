@@ -367,6 +367,7 @@ impl AppState {
                 | Page::Experimental
                 | Page::PreLaunch => self.list(&mut p, x + slide, y),
                 Page::Mods => self.paint_mods(&mut p, x + slide, y),
+                Page::Diagnostics => self.diagnostics(&mut p, x + slide, y),
                 Page::Tools => self.tools(&mut p, x + slide, y),
                 Page::Achievements => self.paint_achievements(&mut p, x + slide, y),
                 Page::Shader => self.shader(&mut p, x + slide, y),
@@ -1641,9 +1642,41 @@ impl AppState {
         );
     }
 
+    fn diagnostics(&mut self, p: &mut Painter, x: f32, y: f32) {
+        self.back(p, x, y, "Performance diagnostics");
+        let flags = diagnostic_flags(&self.cfg);
+        let items = [
+            ("Game performance", "Frame times, slow frames, draws, GPU waits and memory budget every second."),
+            ("DLSS 5 neural rendering", "Model backend, resolution, calls, resets and CPU recording time. Enable GPU timing for GPU costs."),
+            ("DLSS quality changes", "Capture up to 30 frames before and 120 after a change in the upscaling preset."),
+            ("Detailed GPU timing", "Graphics and compute queue timestamps. May reduce performance. Leave off for normal play."),
+        ];
+        let total = flags.iter().filter(|&&on| on).count();
+        label(p, &format!("{total} of 4 enabled   /   Saved automatically for the next launch"), x + 48., y + 174., 17., SUB);
+        for (i, (title, note)) in items.iter().enumerate() {
+            let id = DIAG_FIRST + i as u32;
+            let r = Rect::new(x + 48., y + 192. + 91. * i as f32, 1178., 82.);
+            self.tile(p, id, r, title, note);
+            let on = flags[i];
+            label(p, if on { "On" } else { "Off" }, r.right() - 126., r.y + 45., 17., if on { CYAN } else { SUB });
+            self.toggle(p, id, r.right() - 78., r.y + 26., on);
+        }
+        for (i, (id, title)) in [
+            (DIAG_ALL, "Enable all"), (DIAG_NONE, "Disable all"),
+            (LOGS, "Open logs folder"), (DIAG_EXPORT, "Export diagnostics ZIP"),
+        ].iter().enumerate() {
+            self.button(p, *id, Rect::new(x + 48. + i as f32 * 298., y + 573., 284., 48.), title, *id == DIAG_EXPORT);
+        }
+        label(p, "Export the latest session before starting another game. Only diagnostic lines are included.", x + 48., y + 663., 16., SUB);
+        label(p, "For a lighter capture, enable Game performance and DLSS 5 only.", x + 48., y + 696., 16., SUB);
+    }
+
     fn tools(&mut self, p: &mut Painter, x: f32, y: f32) {
         label(p, "Tools", x + 48., y + 140., 30., WHITE);
         let status_line = self.update_status_line();
+        let enabled = diagnostic_flags(&self.cfg).iter().filter(|&&v| v).count();
+        let diag_title = format!("Performance diagnostics  {enabled}/4");
+        self.button(p, DIAG_PAGE, Rect::new(x + 156., y + 118., 338., 36.), &diag_title, enabled > 0);
         let status_fit = fit(p, &status_line, 440., 15.);
         let status_col = if self.update.is_some() { CYAN } else { SUB };
         p.text_right(&status_fit, x + 984., y + 141., ty(15.), status_col, false);

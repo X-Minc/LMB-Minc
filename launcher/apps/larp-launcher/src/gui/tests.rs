@@ -173,6 +173,54 @@ fn write_logs(root: &Path, name: &str, body: &str) -> Result<()> {
 }
 
 #[test]
+fn v9_diagnostics_controls_save_and_export() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut a = app(root)?;
+    click(&mut a, NAV + 8)?;
+    frame(&mut a)?;
+    click(&mut a, DIAG_PAGE)?;
+    frame(&mut a)?;
+    assert_eq!(a.page, Page::Diagnostics);
+    for (w, h) in [(1280, 800), (1024, 680)] {
+        a.paint(OutputSpec::new(w, h, 1))?;
+        a.soft_publish();
+        let img = a.software();
+        if let Some(dir) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+            image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+                .context("diagnostics preview")?
+                .save(PathBuf::from(dir).join(format!("diagnostics-{w}.png")))?;
+        }
+    }
+    frame(&mut a)?;
+    assert!(tab_active(&a, 8));
+    assert_eq!(diagnostic_flags(&a.cfg), [false; 4]);
+    for id in [DIAG_FIRST, DIAG_FIRST + 1, DIAG_FIRST + 2, DIAG_LAST, DIAG_ALL, DIAG_NONE, LOGS, DIAG_EXPORT] {
+        assert!(!parts(&a, id).is_empty(), "missing diagnostics control {id}");
+    }
+    click(&mut a, DIAG_FIRST + 1)?;
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false, true, false, false]);
+    frame(&mut a)?;
+    click(&mut a, DIAG_ALL)?;
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [true; 4]);
+    frame(&mut a)?;
+    click(&mut a, DIAG_NONE)?;
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false; 4]);
+    frame(&mut a)?;
+    click(&mut a, BACK)?;
+    assert_eq!(a.page, Page::Tools);
+    write_logs(root, "play.log.err", "unrelated path\n")?;
+    assert!(export_diagnostics(root).is_err());
+    write_logs(root, "play.log.err", "unrelated path\nV9 dlss5 seq=1 calls=22\nV9 queues frames=1\n")?;
+    let path = export_diagnostics(root)?;
+    let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
+    assert_eq!(zip.len(), 1);
+    let contents = std::io::read_to_string(zip.by_name("play.log.err")?)?;
+    assert_eq!(contents, "V9 dlss5 seq=1 calls=22\nV9 queues frames=1\n");
+    Ok(())
+}
+
+#[test]
 fn settings_tabs_and_tools_highlight_on_each_view() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;

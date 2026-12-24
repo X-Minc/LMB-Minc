@@ -910,6 +910,8 @@ pub(crate) fn report() {
     let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
     let mut all: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut queues = [(0.0, 0); 2];
+    let mut nr_ms = 0.0;
+    let mut nr_samples = 0u64;
     // The draws again by the program of their last stage: one pixel
     // program is in many pipelines, each too light for the forty.
     let mut last_stage: std::collections::HashMap<String, f64> = Default::default();
@@ -926,6 +928,10 @@ pub(crate) fn report() {
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
         queues[queue] = (sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames, sums.len());
+        if let Some(nr) = sums.get(crate::nr::perf::ZONE) {
+            nr_ms += ms(nr.ticks);
+            nr_samples += nr.stretches as u64;
+        }
         let tag = ["", " (compute queue)"][queue];
         for (name, s) in &sums {
             if let Some(programs) = name.strip_prefix(DRAWS) {
@@ -984,6 +990,11 @@ pub(crate) fn report() {
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
     last_stage.sort_by(|a, b| b.1.total_cmp(&a.1));
     let draws: Vec<String> = last_stage.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
+    if times() {
+        tracing::info!(target: "larp_gpu::perf",
+            "V9 queues frames={frames:.0} graphics_ms_avg={:.3} graphics_kinds={} compute_ms_avg={:.3} compute_kinds={} dlss5_samples={nr_samples} dlss5_gpu_ms_per_call={:.3}",
+            queues[0].0, queues[0].1, queues[1].0, queues[1].1, nr_ms / nr_samples.max(1) as f64);
+    }
     tracing::info!(
         "the card's time by what ran (LARP_CARD_TIMES), per frame over {frames:.0} frames: graphics queue {:.2} ms in {} kinds, compute \
          queue {:.2} ms in {} kinds, {:.1} marks not taken (list full); the heaviest as ms a frame (stretches a \

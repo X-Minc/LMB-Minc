@@ -1984,6 +1984,7 @@ pub fn v07_env(root: &Path, cfg: &LmbConfig, host: &Host) -> Result<(Map<String>
         .filter(|guard| guard.severity != GuardrailSeverity::Info)
         .map(|guard| format!("{}: {}", guard.title, guard.detail))
         .collect();
+    diagnostic_switches(&mut out, &cfg.overrides);
     Ok((out, warnings))
 }
 
@@ -2253,7 +2254,41 @@ pub fn scoped_env(
         }
         out.insert(SKIP.into(), hashes.join(","));
     }
+    diagnostic_switches(&mut out, env);
     Ok((out, warnings))
+}
+
+pub const DIAGNOSTIC_KEYS: [&str; 4] = [
+    "LARP_PERF_TRACE", "LARP_DLSS5_TRACE", "LARP_RESET_TRACE", "LARP_CARD_TIMES",
+];
+
+// Materialize the other three as zero too. The engine otherwise inherits the
+// parent trace setting when a more specific setting is missing.
+fn diagnostic_switches(out: &mut Map<String>, saved: &Map<String>) {
+    if DIAGNOSTIC_KEYS.iter().any(|k| saved.contains_key(*k)) {
+        for key in DIAGNOSTIC_KEYS {
+            let on = saved.get(key).is_some_and(|v| v == "1");
+            out.insert(key.into(), if on { "1" } else { "0" }.into());
+        }
+    }
+}
+
+#[test]
+fn v9_diagnostic_switches_are_independent() {
+    for mask in 0..16 {
+        let mut saved = Map::new();
+        let mut out = Map::new();
+        for (i, key) in DIAGNOSTIC_KEYS.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                saved.insert((*key).into(), "1".into());
+            }
+        }
+        diagnostic_switches(&mut out, &saved);
+        for (i, key) in DIAGNOSTIC_KEYS.iter().enumerate() {
+            let value = out.get(*key).map(String::as_str);
+            assert_eq!(value, if mask == 0 { None } else if mask & (1 << i) != 0 { Some("1") } else { Some("0") });
+        }
+    }
 }
 
 pub fn matrix() -> Result<()> {
