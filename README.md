@@ -84,22 +84,34 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 已有 Visual Studio 但缺少组件时，通过 Visual Studio Installer 修改现有实例，勾选 MSVC x64 和 Windows SDK。SDK 检查使用默认安装路径，自定义路径请在开发者终端用 `Get-Command dxc.exe,rc.exe` 确认。LLVM 可选，缺少 clang-cl 时会使用 Rust 解码器。仅在需要原生 Opus 且缺少 LLVM 时执行 `winget install -e --id LLVM.LLVM --no-upgrade`。
 
-### 2. 复用已校验的原包
+### 2. 查找并校验原包
 
-首次打包时将 D:\releases 改成原包所在的目录。已有匹配的本地副本时，本段会跳过复制，无需挂载旧磁盘。校验失败时请先检查文件，命令会保留原文件。
+仅打包时需要这一步。已有匹配的本地副本时直接复用。首次运行会按原文件名检查当前目录、当前目录下的 `releases\V9` 和用户下载目录。找不到时，请在提示符后粘贴原始 ZIP 的完整路径，包含文件名。路径不存在和 SHA-256 不匹配会分别提示。若没有原包，可跳过第 2 和第 5 步，只编译 EXE。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$source = 'D:\releases\V9\LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64.zip'
+$file = 'LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64.zip'
 $base = "$HOME\Downloads\LMB-V9-base.zip"
 $expected = 'f162b127ea2130d45e7b0847a726caf17a5f47c2c5153cbbc1ca32fc772070fd'
-if (Test-Path -LiteralPath $base) {
-    if ((Get-FileHash -LiteralPath $base).Hash -ne $expected) { throw 'Check existing base ZIP' }
+if (Test-Path -LiteralPath $base -PathType Leaf) {
+    if ((Get-FileHash -LiteralPath $base).Hash -ne $expected) { throw "Unexpected SHA256, check $base" }
     Write-Output "Reusing $base"
 } else {
-    if ((Get-FileHash -LiteralPath $source).Hash -ne $expected) { throw 'Wrong source ZIP' }
+    $source = @(
+        "$PWD\$file"
+        "$PWD\releases\V9\$file"
+        "$HOME\Downloads\$file"
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$source) {
+        $source = (Read-Host "Enter full path to V9 ZIP ($file)").Trim().Trim('"')
+    }
+    if (!$source -or !(Test-Path -LiteralPath $source -PathType Leaf -ErrorAction SilentlyContinue)) {
+        throw "ZIP file not found: $source"
+    }
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $expected) { throw "Unexpected V9 SHA256: $source" }
     New-Item -ItemType Directory -Force "$HOME\Downloads" | Out-Null
     Copy-Item -LiteralPath $source -Destination $base
+    Write-Output "Prepared $base"
 }
 ```
 
