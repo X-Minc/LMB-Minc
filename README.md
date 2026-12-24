@@ -47,11 +47,11 @@ $env:LARP_RESET_TRACE = "0"
 
 ## 从源码构建并打包 V9
 
-适用于 Windows x64。只编译 EXE 可跳过第 2、5 步。生成完整 ZIP 还需要自己保存的 **V9 原始发布包**，用于提供运行库、两套模型、配置、许可和启动脚本。仓库没有这些二进制文件，也没有配置下载地址。无需旧机器的 Cargo 缓存或本地打包脚本。
+Windows x64，Node.js 20 或更新版本，无需 npm install。无需保存任何旧版 Minc ZIP。完整包需要自备两套模型。请先查看第 3 步中的下载来源。
 
 ### 1. 先检查本机环境
 
-在普通 PowerShell 中执行。默认只检查，不调用 WinGet。已有环境的机器看到 Git、Rustup、MSVC、SDK 均为 OK 后直接继续。只有提示缺少工具时，才将 `$installMissing` 改为 `$true` 并重跑本段。安装后请重新打开 PowerShell。
+在普通 PowerShell 中执行。默认只检查，不调用 WinGet。已有环境的机器看到 Git、Rustup、Node.js、MSVC、SDK 均为 OK 后直接继续。只有提示缺少工具时，才将 `$installMissing` 改为 `$true` 并重跑本段。安装后请重新打开 PowerShell。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -66,6 +66,9 @@ if (!(Get-Command git.exe -ErrorAction SilentlyContinue)) { Install-MissingTool 
 else { Write-Output 'Git OK' }
 if (!(Get-Command rustup.exe -ErrorAction SilentlyContinue)) { Install-MissingTool Rustlang.Rustup }
 else { Write-Output 'Rustup OK' }
+if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { Install-MissingTool OpenJS.NodeJS.LTS }
+elseif ([int]((node --version).TrimStart('v').Split('.')[0]) -lt 20) { Write-Warning 'Node.js 20+ required' }
+else { Write-Output 'Node.js OK' }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = $null
 if (Test-Path $vswhere) {
@@ -84,160 +87,52 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 已有 Visual Studio 但缺少组件时，通过 Visual Studio Installer 修改现有实例，勾选 MSVC x64 和 Windows SDK。SDK 检查使用默认安装路径，自定义路径请在开发者终端用 `Get-Command dxc.exe,rc.exe` 确认。LLVM 可选，缺少 clang-cl 时会使用 Rust 解码器。仅在需要原生 Opus 且缺少 LLVM 时执行 `winget install -e --id LLVM.LLVM --no-upgrade`。
 
-### 2. 查找并校验原包
+### 2. 获取源码
 
-仅打包时需要这一步。已有匹配的本地副本时直接复用。首次运行会按原文件名检查当前目录、当前目录下的 `releases\V9` 和用户下载目录。找不到时，请在提示符后粘贴原始 ZIP 的完整路径，包含文件名。路径不存在和 SHA-256 不匹配会分别提示。若没有原包，可跳过第 2 和第 5 步，只编译 EXE。
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$file = 'LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64.zip'
-$base = "$HOME\Downloads\LMB-V9-base.zip"
-$expected = 'f162b127ea2130d45e7b0847a726caf17a5f47c2c5153cbbc1ca32fc772070fd'
-if (Test-Path -LiteralPath $base -PathType Leaf) {
-    if ((Get-FileHash -LiteralPath $base).Hash -ne $expected) { throw "Unexpected SHA256, check $base" }
-    Write-Output "Reusing $base"
-} else {
-    $source = @(
-        "$PWD\$file"
-        "$PWD\releases\V9\$file"
-        "$HOME\Downloads\$file"
-    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (!$source) {
-        $source = (Read-Host "Enter full path to V9 ZIP ($file)").Trim().Trim('"')
-    }
-    if (!$source -or !(Test-Path -LiteralPath $source -PathType Leaf -ErrorAction SilentlyContinue)) {
-        throw "ZIP file not found: $source"
-    }
-    if ((Get-FileHash -LiteralPath $source).Hash -ne $expected) { throw "Unexpected V9 SHA256: $source" }
-    New-Item -ItemType Directory -Force "$HOME\Downloads" | Out-Null
-    Copy-Item -LiteralPath $source -Destination $base
-    Write-Output "Prepared $base"
-}
-```
-
-### 3. 拉取源码并检查依赖
-
-在同一个普通 PowerShell 窗口中依次执行第 3 至 5 步。已有 V9 工作区时从仓库根目录开始，否则在准备存放源码的父目录运行。以下命令复用当前用户的 Rust 工具链和 Cargo 缓存，仅补装缺失的指定工具链或组件。
-
-新目录一般需要重新编译。看到 `Compiling` 表示本地编译，`Downloading` 才表示下载。这里只检查两个程序的构建依赖，跳过全工作区的 `cargo fetch`。离线检查通过时使用 `--frozen`，失败时使用 `--locked` 允许 Cargo 按需联网。若锁文件不匹配，构建仍会停止。
+在普通 PowerShell 中运行。已经进入本分支根目录时跳过克隆。请使用安装工具后重新打开的窗口。
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-function Assert-BuildExit { if ($LASTEXITCODE -ne 0) { throw "Command failed ($LASTEXITCODE)" } }
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (!$vs) { throw 'Missing MSVC x64' }
-Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
-Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
-$env:Path += ";$HOME\.cargo\bin;$env:ProgramFiles\Git\cmd;$env:ProgramFiles\LLVM\bin"
-$env:DXC = (Get-Command dxc.exe).Source
-Get-Command git.exe,rustup.exe,cl.exe,link.exe,rc.exe,dxc.exe,tar.exe
-if (Get-Command clang-cl.exe -ErrorAction SilentlyContinue) { Get-Command llvm-lib.exe }
 if (!(Test-Path .\apps\larp\Cargo.toml)) {
     if (!(Test-Path .\LMB-Minc-V9\.git)) {
         git clone --single-branch --branch V9 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V9
-        Assert-BuildExit
+        if ($LASTEXITCODE) { throw 'Clone failed' }
     }
     Set-Location LMB-Minc-V9
 }
-$root = $PWD.Path
 if ((git branch --show-current) -ne 'V9') { throw 'Wrong branch' }
-$commit = git rev-parse HEAD
-Assert-BuildExit
-$triple = 'x86_64-pc-windows-msvc'
-$toolchain = "1.98.1-$triple"
-$installed = rustup toolchain list
-Assert-BuildExit
-if (!($installed -match "^$toolchain(\s|$)")) {
-    rustup toolchain install $toolchain --profile minimal --component rustfmt,clippy
-    Assert-BuildExit
-}
-$components = rustup component list --installed --toolchain $toolchain
-Assert-BuildExit
-foreach ($component in 'rustfmt','clippy') {
-    if ($components -notcontains "$component-$triple") {
-        rustup component add --toolchain $toolchain $component
-        Assert-BuildExit
-    }
-}
-rustc -Vv
-Assert-BuildExit
-function Get-CargoOptions([string]$package) {
-    cargo tree --locked --offline -p $package --target $triple --edges normal,build > $null
-    if ($LASTEXITCODE -eq 0) { return '--frozen' }
-    Write-Warning "Offline check failed for $package. Cargo may use the network."
-    return '--locked'
-}
-$engineMode = Get-CargoOptions larp
-Push-Location launcher
-try { $launcherMode = Get-CargoOptions larp-launcher } finally { Pop-Location }
-Write-Output "Engine $engineMode / Launcher $launcherMode"
+Get-Command node.exe,tar.exe,curl.exe
 ```
 
-### 4. 编译两个引擎和图形启动器
+### 3. 准备运行库
 
-切换 CPU 参数前先保存上一个 EXE。启动器在自己的目录中构建，保留静态 CRT 配置。
+只编译程序可以跳到第 4 步。完整包需要自行取得有权使用的两个模型。将它们按以下相对路径放在 `target\runtime-input` 下，或将 `LMB_MODEL_DIR` 设为包含这两个路径的目录。脚本不会下载模型。
+
+- `bin\dlssnr\fp8\nvngx_dlssnr.dll` 为 FP8。
+- `bin\dlss-nr-compat\nvngx_dlssnr.dll` 为社区 FP16。
+
+其他文件按 [运行库清单](packaging/minc/runtime.json) 逐个检查。可以直接使用已有运行目录，路径应指向 bin 的上一级。只读取清单中的 DLL 和授权文件，不会读取旧 EXE 或打包个人设置。以下路径是可选项，按需设置，未设置时使用当前项目的 `target\runtime-input`。
 
 ```powershell
-$out = (New-Item -ItemType Directory -Path "$root\target\V9-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force).FullName
-$oldFlags = $env:RUSTFLAGS
-try {
-    foreach ($cpu in 'x86-64-v3','znver5') {
-        $env:RUSTFLAGS = "-C target-cpu=$cpu"
-        cargo build $engineMode --release --target $triple -p larp --bin larp --target-dir "$root\target"
-        Assert-BuildExit
-        Copy-Item "$root\target\$triple\release\larp.exe" "$out\$cpu.exe"
-    }
-} finally { $env:RUSTFLAGS = $oldFlags }
-Push-Location launcher
-try {
-    cargo build $launcherMode --release -p larp-launcher --bin larp-launcher --target-dir "$root\launcher\target"
-    Assert-BuildExit
-    Copy-Item .\target\release\larp-launcher.exe $out
-} finally { Pop-Location }
-Get-ChildItem "$out\*.exe"
+# $env:LMB_RUNTIME_DIR = Read-Host 'Local runtime root containing bin'
+# $env:LMB_MODEL_DIR = Read-Host 'Model root containing bin'
+# $env:LMB_RUNTIME_URL = Read-Host 'HTTPS directory containing bin'
+node packaging/minc/build.cjs --prepare
 ```
 
-### 5. 生成 ZIP、特性说明和校验文件
+本地文件优先，其次是本仓库的 `target/minc-runtime` 缓存。设置 HTTPS 镜像后仅下载缺少的非模型文件，镜像应按清单路径提供原文件。镜像失败时停止。未配置镜像且本地运行库不全时，默认自动下载上游 0.8.1 发布包作为运行库来源，校验整包 SHA-256 后只提取缺少的清单项，再逐文件校验。上游无法访问时可使用本地目录或自有镜像。加 `--no-upstream` 可禁用上游整包下载。缺失或校验失败时不生成发布包。
 
-解压已校验的原包，替换三个 EXE，更新构建信息及校验清单。提交号只标识已提交的代码。
+### 4. 编译并打包
+
+首次构建时 Rustup 按 rust-toolchain.toml 选择工具链，Cargo 使用两个工作区的锁文件及本机缓存，按需下载依赖。新目录通常仍需本地编译。下列命令会再次检查运行库，也可以直接执行而跳过单独的预检。
 
 ```powershell
-$base = "$HOME\Downloads\LMB-V9-base.zip"
-if ((Get-FileHash -LiteralPath $base).Hash -ne 'f162b127ea2130d45e7b0847a726caf17a5f47c2c5153cbbc1ca32fc772070fd') { throw 'Wrong base ZIP' }
-$folder = 'LarpMoreBetter-0.8.1'
-$pkg = "$out\$folder"
-tar.exe -xf $base -C $out
-Assert-BuildExit
-Copy-Item "$out\x86-64-v3.exe" "$pkg\bin\larp.exe" -Force
-Copy-Item "$out\znver5.exe" "$pkg\bin\larp-znver5.exe" -Force
-Copy-Item "$out\larp-launcher.exe" "$pkg\larp-launcher.exe" -Force
-Push-Location $pkg
-try {
-    $info = Get-Content bin\BUILD.txt | Where-Object { $_ -notmatch '^(build_date|engine_commit|launcher_commit|branch|.*\.sha256)=' }
-    $info += "branch=V9", "build_date=$(Get-Date -Format o)", "engine_commit=$commit", "launcher_commit=$commit"
-    foreach ($file in 'larp-launcher.exe','bin/larp.exe','bin/larp-znver5.exe') {
-        $info += "$file.sha256=$((Get-FileHash $file).Hash.ToLowerInvariant())"
-    }
-    Set-Content bin\BUILD.txt $info -Encoding ascii
-    $sums = Get-ChildItem -File -Recurse -Force | Sort-Object FullName | ForEach-Object {
-        $rel = $_.FullName.Substring($pkg.Length + 1).Replace('\','/')
-        if ($rel -ne 'bin/SHA256SUMS.txt') { "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $rel" }
-    }
-    Set-Content bin\SHA256SUMS.txt $sums -Encoding ascii
-} finally { Pop-Location }
-$name = 'LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64'
-$zip = "$out\$name.zip"
-tar.exe -a -cf $zip -C $out $folder
-Assert-BuildExit
-tar.exe -tf $zip | Select-String 'exe$|BUILD.txt|SHA256SUMS.txt|nvngx_dlssnr.dll'
-Assert-BuildExit
-Copy-Item "$root\FEATURES.md" "$out\$name.md"
-"$((Get-FileHash $zip).Hash.ToLowerInvariant())  $name.zip" | Set-Content "$zip.sha256" -Encoding ascii
-Get-ChildItem "$out\$name.*"
+node packaging/minc/build.cjs
 ```
 
-成品保存在 `$out`。重新编译后哈希会变化，请保留原始 ZIP 供下次构建使用。启动前请自行准备合法取得的游戏文件。
+- 只生成三个程序时运行 `node packaging/minc/build.cjs --build-only`，输出在 `target/programs/V9/`。
+- 已准备好工具链和依赖时运行 `node packaging/minc/build.cjs --offline`，禁止运行库下载并使用 Cargo --frozen。Rustup 所需的工具链请提前安装。
+- 脚本依次编译 x86-64-v3、Zen 5 两种引擎和图形启动器，生成 BUILD.txt 和 SHA256SUMS.txt，再解压核验所有文件。结果位于 `target/dist/V9/` 下本次构建的独立子目录，包含 ZIP、同名特性 MD 和 ZIP.sha256。构建信息记录当前提交，发布前请确认工作区无未提交的源码改动。
+- 不要向仓库提交运行库或成品。实际使用与分发请遵守相应授权。
 
 ### openNR 模型选择
 

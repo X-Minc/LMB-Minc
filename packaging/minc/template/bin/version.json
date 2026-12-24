@@ -1,0 +1,10 @@
+{
+  "version": "0.8.1",
+  "compat_version": "v0.8.1",
+  "min_launcher": "0.8.1",
+  "config_schema": 1,
+  "release_api": "https://git.gtahub.st/api/v1/repos/larp-more-better/larp-more-better/releases/latest",
+  "fallback_release_api": "https://api.github.com/repos/larp-more-better/larp-more-better/releases/latest",
+  "cache_epoch": "v080-a",
+  "shader_hash": "1b3ed57b2809074f3ad7d4a28fca95720ed75ce97af8cacba46905224044d077"
+}
