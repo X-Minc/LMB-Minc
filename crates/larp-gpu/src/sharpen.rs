@@ -369,8 +369,46 @@ struct Pass {
     copy: Mutex<Option<Scratch>>,
 }
 
+// Descriptor metadata is immutable for the lifetime of a committed resource.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScratchKey(u64, u32, i32);
+
+impl ScratchKey {
+    pub(crate) fn new(desc: &D3D12_RESOURCE_DESC) -> Self {
+        Self(desc.Width, desc.Height, desc.Format.0)
+    }
+
+    pub(crate) fn matches(self, texture: &ID3D12Resource, desc: &D3D12_RESOURCE_DESC) -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let actual = if *ENABLED.get_or_init(|| std::env::var("LARP_SCRATCH_METADATA").as_deref() != Ok("0")) {
+            self
+        } else {
+            // SAFETY: the caller owns the texture while comparing its descriptor.
+            Self::new(&unsafe { texture.GetDesc() })
+        };
+        actual == Self::new(desc)
+    }
+}
+
+#[test]
+fn scratch_key_detects_size_and_format_changes() {
+    let desc = D3D12_RESOURCE_DESC {
+        Width: 1920, Height: 1080, Format: DXGI_FORMAT_R16G16B16A16_FLOAT, ..Default::default()
+    };
+    let key = ScratchKey::new(&desc);
+    assert!(key == ScratchKey::new(&desc));
+    for changed in [
+        D3D12_RESOURCE_DESC { Width: 1280, ..desc },
+        D3D12_RESOURCE_DESC { Height: 720, ..desc },
+        D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R11G11B10_FLOAT, ..desc },
+    ] {
+        assert!(key != ScratchKey::new(&changed));
+    }
+}
+
 #[derive(Clone)]
 struct Scratch {
+    key: ScratchKey,
     texture: ID3D12Resource,
     requested: bool,
     direct: bool,
@@ -563,9 +601,7 @@ impl Pass {
             return None;
         }
         if let Some(c) = copy.as_ref() {
-            // SAFETY: a live resource.
-            let d = unsafe { c.texture.GetDesc() };
-            if c.requested == direct && (d.Width, d.Height, d.Format) == (desc.Width, desc.Height, desc.Format) {
+            if c.requested == direct && c.key.matches(&c.texture, desc) {
                 return Some(c.clone());
             }
         }
@@ -621,7 +657,7 @@ impl Pass {
             "sharpening: {} on DLSS's picture; its input made for the output's size and format",
             mode.label()
         );
-        let input = Scratch { texture: made, requested: direct, direct: writable };
+        let input = Scratch { key: ScratchKey::new(desc), texture: made, requested: direct, direct: writable };
         *copy = Some(input.clone());
         Some(input)
     }

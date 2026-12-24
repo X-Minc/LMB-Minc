@@ -307,7 +307,7 @@ impl Drop for Feature {
 }
 
 static MADE: Mutex<Option<Arc<Feature>>> = Mutex::new(None);
-static COPY: Mutex<Option<ID3D12Resource>> = Mutex::new(None);
+static COPY: Mutex<Option<(crate::sharpen::ScratchKey, ID3D12Resource)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Capabilities {
@@ -527,10 +527,8 @@ fn make(ngx: &Ngx, s: &Settings, list: *mut c_void, output: [u32; 2]) -> Option<
 
 fn copy_for(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<ID3D12Resource> {
     let mut slot = COPY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(c) = slot.as_ref() {
-        // SAFETY: live D3D12 resource.
-        let d = unsafe { c.GetDesc() };
-        if (d.Width, d.Height, d.Format) == (desc.Width, desc.Height, desc.Format) {
+    if let Some((key, c)) = slot.as_ref() {
+        if key.matches(c, desc) {
             return Some(c.clone());
         }
     }
@@ -563,7 +561,7 @@ fn copy_for(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<ID3D12R
     };
     crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &made);
     crate::residency::set_resource(device, &made, crate::residency::Priority::Critical);
-    *slot = Some(made.clone());
+    *slot = Some((crate::sharpen::ScratchKey::new(desc), made.clone()));
     Some(made)
 }
 
