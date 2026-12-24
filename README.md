@@ -1,38 +1,70 @@
-# larp-more-better v0.8.1
+# LMB-Minc · V9
 
-General-purpose Windows x64 compatibility and translation runtime for Xbox Series (GDK) titles.
+**DLSS 切档诊断** · Windows x64 · Direct3D 12
 
-[Download for Windows x64](https://github.com/larp-more-better/larp-more-better/releases/download/v0.8.1/LarpMoreBetter-0.8.1.zip) | [Release notes](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.8.1) | [GitHub mirror](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1) | [GPL-3.0 corresponding source](https://git.gtahub.st/larp-more-better/larp-more-better/archive/v0.8.1.zip) | [Credits and build lineage](CREDITS.md)
+LMB-Minc 是基于 LarpMoreBetter 0.8.1 的社区分支，为 Windows 上的 Xbox Series（GDK）游戏提供兼容运行环境。这个仓库按版本保留源码，方便比较渲染、显存管理和帧时间表现。
 
-> **No proprietary title files or copyrighted game assets are included.** You must supply your own legally owned Xbox Series (GDK) title directory.
+## 这个版本做了什么
 
-## First install
+V9 用于调查游戏内切换 DLSS 画质后帧率持续下降的问题。每次切档都有独立编号，日志保留切换前最多 30 帧及切换后 120 帧，并默认开启 GPU 队列计时。
 
-Extract `LarpMoreBetter-0.8.1.zip` into a fresh folder and open `larp-launcher.exe`. Select your title directory (containing `MicrosoftGame.config` or the title executable), choose a hardware preset and click **Play**. Press **F10** in-game to open settings. The launcher and the F10 menu share `lmb.toml`.
+保持视角和画质设置不变，依次选择 **Quality → Balanced → Quality**，每档至少等待 120 个原生帧。搜索 `V9 reset sample`，按 `id` 分组，负数 `offset` 表示切换前。
 
-The single ZIP includes the launcher at the top level, both engine builds in `bin/` and a quick-start guide in `README.txt`. The launcher selects `bin/larp-znver5.exe` on AMD Zen 5 and `bin/larp.exe` on other supported x86-64-v3 CPUs.
+采样会增加开销。V9 用于定位慢帧，尚未证实能修复掉帧。显式配置的 `LARP_CARD_TIMES` 优先于自动设置。
 
-On NVIDIA GPUs, accept the one-time Windows administrator prompt to set the game's driver shader cache to 2048 MiB. If you decline, you can retry from the launcher.
+| 日志字段 | 含义 |
+| --- | --- |
+| `gap_us` | 相邻两帧的时间间隔，单位为微秒 |
+| `present_us` | CPU 调用 Present 所花的时间 |
+| `submit_wait_us` | 提交路径中等待 GPU 的时间 |
+| `xefg_markers_us` | XeSS 标记调用耗时，不能代表完整帧生成耗时 |
+| `memory_mib` | 本地显存用量、当前预算、共享用量，单位为 MiB |
 
-## Upgrading
+各计时项可能重叠，不能直接相加。排查时请同时记录原生帧率和生成后的显示帧率。
 
-- **From v0.8.0:** Extract `LarpMoreBetter-0.8.1-dropin-from-0.8.0.zip` into your existing v0.8.0 folder (the one that holds `larp-launcher.exe`) and overwrite when asked. v0.8.1 keeps the v0.8.0 shader cache, so there is no full shader rebuild; only a short one-time driver pipeline refresh for depth-biased shadows.
-- **From v0.7.x or v0.6.x:** Extract v0.8.1 into a fresh folder. Open `larp-launcher.exe` and choose **Tools > Import Saves & Settings**, or copy your old `data/` folder into the new install. Shaders rebuild once on first launch. You can remove the old shader cache from **Tools** after checking your saves and settings.
+## 如何做对照测试
 
-## What's new in v0.8.1
+在部署好运行文件的目录中打开 PowerShell。以下命令只在当前会话中关闭本版新增功能。退出游戏和启动器后，重新打开 PowerShell 即可用默认设置复测。
 
-- **Beer RR (Raw Reflections) fixed and on in the PS5 Pro and High End PC presets (with DLSS Ray Reconstruction).** No more solid-black chrome and mirrors, water and glass reflection guides are back, and GPU memory sharing stays off on 16 GB cards while raw reflections run.
-- **Sharp signs, props and textures.** Streamed textures recover their full detail (port of Vodka `#4020`), 12 GB+ cards drop fewer mips under memory pressure, and the PS5 Pro preset uses High texture streaming with Ultra character and prop textures.
-- **Headlight shadow ripples fixed.** Ported Beer's `D16_S8` depth-bias scaling (`LARP_D16_BIAS=0` turns it off).
-- **Frame Generation.** MVFG is back as a backend, RTX 40-series cards unlock `3x` to `6x`, RTX 20/30-series cards get a one-click verified **Download MFG-Unlocker 1.7.3** (plus local `.dll`/`.zip` picker) in `larp-launcher.exe`, and the new **FG Camera Mode** keeps **Projection (Default)** as default.
-- **Xbox controller rumble fixed.** DualSense PS5 haptics now turn on only when a Sony controller is connected.
-- **Settings and HUD.** Presets keep your manual video memory budget, the Low Spec 8 GB preset renders the UI at full resolution, sharpening defaults to **CAS**, the v0.6.3 frosted-glass HUD is back as **FPS Monitor Style > Classic (v0.6.3)**, and all 27 advanced F10 settings are back (press **M** / **Y**).
-- **Launcher v0.8.1.** Large Pages setup runs from `larp-launcher.exe` itself (no separate script), safer shader cache carry-over, DLC reconciliation, stricter NVIDIA shader cache detection, a one-click pagefile fix and full PS5 Pro preset parity.
+```powershell
+$env:LARP_RESET_TRACE = "0"
+.\larp-launcher.exe
+```
 
-## Integrity and credits
+## 选择分支
 
-`larp-frontier` is the base repository for `larp-more-better` and was built by [CuddlyBlanket](https://git.gtahub.st/cuddlyblanket/larp-frontier) under GPL-3.0-or-later. Additional v0.8.0 and v0.8.1 credits include **skodar** (NVIDIA Streamline Frame Generation), **Beer** (varied weather & raw reflection RR), **Vodka** (shader optimizations, fixes, KBM preset), **dualsense-ps5-compatibility / DualSense PS5 Parity / SAxense**, **RenoDX (`clshortfuse`)**, and community contributors (`alfredhermesthethird`, `EmanuelErnesto`, `plt-ops`, `Feroz`, `@Phantom`, `moistman7`, `clank`, `reium`, `dabiin`, `pawl`, `zecadinha`).
+各版本按顺序累积改动。点击版本号可切换到对应源码，具体设置见 [本版特性](FEATURES.md)。
 
-The archive includes `bin/BUILD.txt` and `bin/SHA256SUMS.txt` for build identity and file verification. See [LICENSE](LICENSE), [CREDITS.md](CREDITS.md) and [THIRD-PARTY.txt](packaging/frontier-launcher/THIRD-PARTY.txt).
+| 分支 | 主要变化 |
+| --- | --- |
+| [V3](https://github.com/X-Minc/LMB-Minc/tree/V3) | DLSS SR 跨上下文复用 |
+| [V4](https://github.com/X-Minc/LMB-Minc/tree/V4) | 自适应显存管理 |
+| [V5](https://github.com/X-Minc/LMB-Minc/tree/V5) | 描述符读取等待调度 |
+| [V6](https://github.com/X-Minc/LMB-Minc/tree/V6) | 渲染临时纹理信息缓存 |
+| [V7](https://github.com/X-Minc/LMB-Minc/tree/V7) | PSO 编译队列扫描 |
+| [V8](https://github.com/X-Minc/LMB-Minc/tree/V8) | 自适应帧计时 |
+| [V9](https://github.com/X-Minc/LMB-Minc/tree/V9) **当前** | DLSS 切档诊断 |
 
-Full engine source is at the repository root (`Cargo.toml`, `crates/`, `apps/`) and the Desktop Launcher source is in [launcher/](launcher/).
+## 从源码构建
+
+准备 Git、Rustup、MSVC C++ 构建工具及 Windows SDK。项目通过 [rust-toolchain.toml](rust-toolchain.toml) 指定 Rust 工具链。
+
+```powershell
+git clone --branch V9 --single-branch https://github.com/X-Minc/LMB-Minc.git
+cd LMB-Minc
+cargo build --locked --release -p larp --target x86_64-pc-windows-msvc
+cd launcher
+cargo build --locked --release -p larp-launcher --bin larp-launcher
+```
+
+这两条构建命令分别生成引擎和图形启动器。运行还需要匹配的运行库及自行合法取得的游戏文件。仓库不分发游戏内容、专有模型 DLL 或整合安装包。
+
+### openNR 模型选择
+
+在启动器中选择 **Auto**，RTX 50 系使用官方签名 FP8 模型，RTX 20、30、40 系使用指定 SHA-256 的社区 FP16 模型。请将两类模型分开放置，重启游戏后再确认实际加载结果。
+
+## 反馈与来源
+
+反馈问题时请注明分支、显卡、驱动、分辨率、帧生成方式及复现步骤。分享日志前请移除个人路径和账号信息。
+
+本分支基于 [LarpMoreBetter](https://github.com/larp-more-better/larp-more-better) 的 `82a3657`，包含 PR #444 和 openNR 相关改动。项目由 X-Minc 独立维护。许可证和第三方归属详见 [LICENSE](LICENSE) 与 [CREDITS.md](CREDITS.md)。
