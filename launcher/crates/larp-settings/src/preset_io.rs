@@ -346,6 +346,10 @@ fn import_ini_preset(target: &mut LmbConfig, text: &str) -> Result<PresetImportR
                     next.graphics.frame_warp = lv;
                     applied += 1;
                 }
+                "adaptive_memory" if matches!(lv.as_str(), "auto" | "conservative" | "balanced" | "performance" | "off") => {
+                    next.graphics.adaptive_memory = lv;
+                    applied += 1;
+                }
                 "mfg_unlocker" => {
                     next.graphics.mfg_unlocker = lv;
                     applied += 1;

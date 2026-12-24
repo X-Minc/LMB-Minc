@@ -1139,6 +1139,167 @@ fn sweep_before_submit(late: bool, stages: &mut slow_submit::Stages) {
     }
 }
 
+mod adaptive_memory {
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mode {
+        Auto,
+        Conservative,
+        Balanced,
+        Performance,
+        Off,
+    }
+
+    impl Mode {
+        fn parse(value: &str) -> Self {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "off" | "0" => Self::Off,
+                "conservative" => Self::Conservative,
+                "balanced" => Self::Balanced,
+                "performance" => Self::Performance,
+                _ => Self::Auto,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Monitor {
+        previous_shared: Option<u64>,
+        streak: u8,
+        level: u8,
+        cooldown: u8,
+        ticks: u8,
+    }
+
+    impl Monitor {
+        // Sampled by the existing one-second sweep. Shared memory growth alone
+        // is not evidence of paging, especially on integrated adapters.
+        fn sample(&mut self, mode: Mode, budget: u64, used: u64, shared: u64) -> u8 {
+            if budget == 0 || mode == Mode::Off {
+                *self = Self::default();
+                return 0;
+            }
+            let start = match mode {
+                Mode::Conservative => 80,
+                Mode::Performance => 93,
+                Mode::Auto if budget < 10 << 30 => 85,
+                Mode::Auto if budget >= 16 << 30 => 92,
+                _ => 88,
+            };
+            let pct = used.saturating_mul(100) / budget;
+            let surge = self
+                .previous_shared
+                .replace(shared)
+                .is_some_and(|prev| shared.saturating_sub(prev) >= 128 << 20);
+            self.cooldown = self.cooldown.saturating_sub(1);
+            self.ticks = self.ticks.wrapping_add(1);
+            if pct + 5 < start {
+                self.level = 0;
+            }
+            if pct < start {
+                self.streak = 0;
+                return 0;
+            }
+            self.streak = self.streak.saturating_add(1);
+            let urgent = pct >= 97 || (surge && pct >= 90);
+            let next = if urgent { 2 } else { 1 };
+            if !urgent && self.streak < 2 {
+                return 0;
+            }
+            if self.cooldown > 0 && !(urgent && self.level == 1) {
+                return 0;
+            }
+            self.cooldown = if self.level == next { 15 } else { 8 };
+            self.level = next;
+            next
+        }
+    }
+
+    pub(super) fn sweep() {
+        static MODE: OnceLock<Mode> = OnceLock::new();
+        static STATE: OnceLock<Mutex<Monitor>> = OnceLock::new();
+        let mode = *MODE.get_or_init(|| {
+            Mode::parse(&std::env::var("LARP_ADAPTIVE_MEMORY").unwrap_or_default())
+        });
+        if mode == Mode::Off {
+            return;
+        }
+        let Some(mem) = crate::cardmem::figures_readonly(true) else {
+            return;
+        };
+        let (level, report) = {
+            let mut state = STATE
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let level = state.sample(mode, mem.budget, mem.used, mem.non_local[1]);
+            (level, mem.budget != 0 && state.ticks % 30 == 1)
+        };
+        let mut bytes = 0u64;
+        if level != 0 {
+            let keep = usize::from(level == 1);
+            let reserve = if level == 1 { mem.reserve() / 2 } else { 0 };
+            bytes = crate::texheap::drain_spare(reserve);
+            bytes = bytes.saturating_add(crate::heaps::drain_empty_card_heaps(keep));
+            crate::card_pool::trim(keep);
+        }
+        if report || level != 0 {
+            tracing::info!(
+                ?mode,
+                level,
+                used_mib = mem.used >> 20,
+                budget_mib = mem.budget >> 20,
+                shared_mib = mem.non_local[1] >> 20,
+                empty_heap_mib = bytes >> 20,
+                "adaptive memory"
+            );
+        }
+    }
+
+    #[test]
+    fn adaptive_memory_pressure_and_cooldown() {
+        let mut m = Monitor::default();
+        let mut step = |pct| m.sample(Mode::Balanced, 100, pct, 0);
+        assert_eq!(step(88), 0);
+        assert_eq!(step(89), 1);
+        assert_eq!(step(90), 0);
+        assert_eq!(step(98), 2);
+        for _ in 0..7 {
+            assert_eq!(step(99), 0);
+        }
+        assert_eq!(step(98), 2);
+        assert_eq!(step(70), 0);
+        assert_eq!(m.level, 0);
+    }
+
+    #[test]
+    fn adaptive_memory_profiles_and_shared_growth() {
+        for (s, threshold) in [
+            ("conservative", 80),
+            ("balanced", 88),
+            ("performance", 93),
+            ("auto", 85),
+        ] {
+            let mut m = Monitor::default();
+            let mode = Mode::parse(s);
+            assert_eq!(m.sample(mode, 100, threshold - 1, 0), 0);
+            assert_eq!(m.sample(mode, 100, threshold, 0), 0);
+            assert_eq!(m.sample(mode, 100, threshold, 0), 1);
+        }
+        let mut m = Monitor::default();
+        assert_eq!(m.sample(Mode::Auto, 0, 100, 0), 0);
+        assert_eq!(m.sample(Mode::Off, 100, 110, 0), 0);
+        assert_eq!(m.sample(Mode::Auto, 100, 60, 0), 0);
+        assert_eq!(m.sample(Mode::Auto, 100, 60, 256 << 20), 0);
+        assert_eq!(m.sample(Mode::Auto, 100, 91, 512 << 20), 2);
+        assert_eq!(m.sample(Mode::parse("OFF"), 100, 110, 0), 0);
+        for _ in 0..3 {
+            assert_eq!(m.sample(Mode::Auto, 20 << 30, 18 << 30, 0), 0);
+        }
+    }
+}
+
 /// Once a second, before a submission starts: lets go of what nothing
 /// names any more (copies of windows of title memory).
 fn sweep() {
@@ -1156,6 +1317,7 @@ fn sweep() {
         return;
     }
     crate::dlss::sweep_scale_change();
+    adaptive_memory::sweep();
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
     let finished = finished();

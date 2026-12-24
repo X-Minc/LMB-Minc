@@ -102,6 +102,7 @@ fn about(key: &str) -> &'static str {
         "ray_reconstruction" => {
             "DLSS Ray Reconstruction cleans up ray-traced lighting and reflections with NVIDIA's AI denoiser. Needs an RTX GPU and DLSS as the upscaler."
         }
+        "adaptive_memory" => "Auto follows the GPU memory budget. Conservative frees idle resources sooner. Performance keeps more cached resources. Balanced uses a fixed threshold. Off disables additional trimming. Restart the game to apply.",
         "rr_raw" => {
             "Sharper, cleaner ray-traced reflections: raw reflection rays go straight to DLSS Ray Reconstruction. Needs an NVIDIA RTX GPU; on AMD, Intel and GTX cards it stays inactive, also inside the PS5 Pro and High-End PC presets that ship with it. One click wires the whole combo: DLSS + Ray Reconstruction + RT Quality (Crisp) + Raw Reflections, with the legacy RR blend switched off. Turning it off leaves the rest alone."
         }

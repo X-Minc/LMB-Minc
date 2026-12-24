@@ -239,6 +239,7 @@ pub struct GraphicsConfig {
     #[serde(default = "default_true")]
     pub water_disturber_order: bool,
     pub ui_half: String,
+    pub adaptive_memory: String,
     pub low_memory: String,
     pub prewarm_tier: String,
     pub vram_limit: String,
@@ -285,6 +286,7 @@ impl Default for GraphicsConfig {
             rain_fix: true,
             water_disturber_order: true,
             ui_half: "default".into(),
+            adaptive_memory: "auto".into(),
             low_memory: "auto".into(),
             prewarm_tier: "full".into(),
             vram_limit: "off".into(),
@@ -788,6 +790,7 @@ impl LmbConfig {
             );
         }
         write_str(out, "ui_half", &copy.graphics.ui_half);
+        write_str(out, "adaptive_memory", &copy.graphics.adaptive_memory);
         write_str(out, "low_memory", &copy.graphics.low_memory);
         write_str(out, "prewarm_tier", &copy.graphics.prewarm_tier);
         write_str(out, "vram_limit", &copy.graphics.vram_limit);
@@ -1644,6 +1647,7 @@ impl LmbConfig {
                     }
                 }
                 "ui_half" => self.graphics.ui_half = normalize_ui_half(&as_string(&val)),
+                "adaptive_memory" => self.graphics.adaptive_memory = as_string(&val).to_ascii_lowercase(),
                 "low_memory" => self.graphics.low_memory = as_string(&val).to_ascii_lowercase(),
                 "prewarm_tier" => self.graphics.prewarm_tier = as_string(&val).to_ascii_lowercase(),
                 "vram_limit" => self.graphics.vram_limit = as_string(&val).to_ascii_lowercase(),

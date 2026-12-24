@@ -1807,3 +1807,17 @@ fn nr_model_dropdown_tracks_gpu_and_preserves_auto_token() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn adaptive_memory_dropdown() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    let i = key("adaptive_memory");
+    assert_eq!(a.selected_token(i), "auto");
+    assert_eq!(a.choices(i).len(), 5);
+    for value in ["conservative", "balanced", "performance", "off", "auto"] {
+        a.set_row(i, value)?;
+        assert_eq!(a.selected_token(i), value);
+    }
+    Ok(())
+}

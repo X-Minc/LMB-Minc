@@ -1951,6 +1951,10 @@ pub fn v07_env(root: &Path, cfg: &LmbConfig, host: &Host) -> Result<(Map<String>
             out.insert("LARP_RR_RAW".into(), "0".into());
         }
     }
+    let memory = cfg.graphics.adaptive_memory.as_str();
+    if matches!(memory, "conservative" | "balanced" | "performance" | "off") {
+        out.insert("LARP_ADAPTIVE_MEMORY".into(), memory.into());
+    }
     pipeline::bootstrap_mfg_unlocker(root, cfg, &host.gpu, &effective, &mut out);
     for (key, value) in &cfg.overrides {
         let key = key.trim().to_ascii_uppercase();
@@ -3983,6 +3987,7 @@ fn v07_env_exports_bootstrap_paths_beer_rr_guards_and_explicit_overrides_only() 
         doc.set(def.section, def.key, value);
     }
     doc.set("display", "monitor", "2");
+    doc.set("graphics", "adaptive_memory", "auto");
     doc.set("addons", "extra_ids", "ABCD1234");
     let mut cfg = LmbConfig::from_document(doc);
     let mut host = Host::default();
@@ -4118,5 +4123,19 @@ fn v07_env_sets_mimalloc_large_pages_by_default_and_respects_overrides_and_low_m
             .map(String::as_str),
         Some("1")
     );
+    Ok(())
+}
+
+#[test]
+fn adaptive_memory_launch_and_override() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = LmbConfig::default();
+    for mode in ["conservative", "balanced", "performance", "off", "auto"] {
+        cfg.edit_document(|doc| doc.set("graphics", "adaptive_memory", mode));
+        let (vars, _) = v07_env(dir.path(), &cfg, &Host::default())?;
+        assert_eq!(vars.get("LARP_ADAPTIVE_MEMORY").map(String::as_str), (mode != "auto").then_some(mode));
+    }
+    cfg.overrides.insert("LARP_ADAPTIVE_MEMORY".into(), "off".into());
+    assert_eq!(v07_env(dir.path(), &cfg, &Host::default())?.0["LARP_ADAPTIVE_MEMORY"], "off");
     Ok(())
 }
