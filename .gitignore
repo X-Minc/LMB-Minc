@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+
+
+/releases/
+/openNR/
+/rollback-vram/
+/LMB-Minc.git/
+*.zip
+*.pdb
+*.exe
+*.dll
+*.log
+*.err
