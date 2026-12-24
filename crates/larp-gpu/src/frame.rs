@@ -25,6 +25,51 @@ use crate::object::{HRESULT, S_FALSE, S_OK, This};
 /// while sleeping ~93% of a 16.67 ms interval.
 const SPIN_TAIL: Duration = Duration::from_micros(1_200);
 
+// Learn the timer overshoot per thread and pacer. Raise headroom immediately
+// after a late wake, but decay slowly. Never extend the original busy wait.
+pub(crate) struct WakeMargin {
+    current: std::cell::Cell<Duration>,
+    ceiling: Duration,
+}
+
+impl WakeMargin {
+    pub(crate) const fn new(ceiling: Duration) -> Self {
+        Self { current: std::cell::Cell::new(ceiling), ceiling }
+    }
+
+    pub(crate) fn get(&self) -> Duration {
+        self.current.get()
+    }
+
+    pub(crate) fn observe(&self, late: Duration) {
+        let target = late.saturating_add(Duration::from_micros(100))
+            .max(Duration::from_micros(200)).min(self.ceiling);
+        self.current.set(target.max(self.get().saturating_sub(Duration::from_micros(10))));
+    }
+}
+
+pub(crate) fn adaptive_pacing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_ADAPTIVE_PACING").as_deref() != Ok("0"))
+}
+
+thread_local! {
+    static FRAME_MARGIN: WakeMargin = const { WakeMargin::new(SPIN_TAIL) };
+}
+
+#[test]
+fn wake_margin_tracks_jitter_without_exceeding_original_tail() {
+    let margin = WakeMargin::new(SPIN_TAIL);
+    margin.observe(Duration::ZERO);
+    assert_eq!(margin.get(), Duration::from_micros(1190));
+    for _ in 0..200 { margin.observe(Duration::ZERO); }
+    assert_eq!(margin.get(), Duration::from_micros(200));
+    margin.observe(Duration::from_micros(510));
+    assert_eq!(margin.get(), Duration::from_micros(610));
+    margin.observe(Duration::MAX);
+    assert_eq!(margin.get(), SPIN_TAIL);
+}
+
 /// Thread-local high-resolution waitable timer handle (`CreateWaitableTimerExW`
 /// with `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`, Windows 10 1803+). Falls back
 /// to `None` on environments that refuse it so `sleep_precise` degrades cleanly
@@ -91,13 +136,18 @@ fn sleep_precise(dur: Duration) {
         return;
     }
     let deadline = Instant::now() + dur;
-    if dur > SPIN_TAIL {
-        let coarse = dur - SPIN_TAIL;
+    let tail = FRAME_MARGIN.with(WakeMargin::get);
+    if dur > tail {
+        let coarse = dur - tail;
         let waited = WAIT_TIMER.with(|cell| {
             let mut slot = cell.borrow_mut();
             let timer = slot.get_or_insert_with(HighResTimer::open);
             timer.as_ref().is_some_and(|t| t.wait(coarse))
         });
+        if waited && adaptive_pacing() {
+            let late = Instant::now().saturating_duration_since(deadline - tail);
+            FRAME_MARGIN.with(|margin| margin.observe(late));
+        }
         if !waited {
             // Fallback for environments without high-resolution waitable timers:
             // coarse `std::thread::sleep` only when there is enough slack to avoid

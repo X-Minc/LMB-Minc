@@ -2293,6 +2293,15 @@ fn fg_spin_margin() -> Duration {
     })
 }
 
+thread_local! {
+    static FG_MARGIN: crate::frame::WakeMargin = crate::frame::WakeMargin::new(fg_spin_margin());
+}
+
+fn adaptive_fg_margin() -> bool {
+    static AUTO: OnceLock<bool> = OnceLock::new();
+    *AUTO.get_or_init(|| crate::frame::adaptive_pacing() && std::env::var_os("LARP_FG_SPIN_US").is_none())
+}
+
 struct PacerTimer(windows_sys::Win32::Foundation::HANDLE);
 
 impl PacerTimer {
@@ -2309,7 +2318,7 @@ impl PacerTimer {
         use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Threading::{INFINITE, SetWaitableTimer, WaitForMultipleObjects};
         let duration = deadline.saturating_duration_since(Instant::now());
-        let spin = fg_spin_margin();
+        let spin = FG_MARGIN.with(crate::frame::WakeMargin::get);
         let sleep = duration.saturating_sub(spin);
         if !sleep.is_zero() {
             let ticks = -((sleep.as_nanos() / 100).max(1) as i64);
@@ -2319,6 +2328,9 @@ impl PacerTimer {
                     std::thread::sleep(sleep);
                 } else if WaitForMultipleObjects(2, [self.0, wake as HANDLE].as_ptr(), 0, INFINITE) != WAIT_OBJECT_0 {
                     return;
+                } else if adaptive_fg_margin() {
+                    let late = Instant::now().saturating_duration_since(deadline - spin);
+                    FG_MARGIN.with(|margin| margin.observe(late));
                 }
             }
         }
