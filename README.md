@@ -45,19 +45,135 @@ $env:LARP_RESET_TRACE = "0"
 | [V8](https://github.com/X-Minc/LMB-Minc/tree/V8) | 自适应帧计时 |
 | [V9](https://github.com/X-Minc/LMB-Minc/tree/V9) **当前** | DLSS 切档诊断 |
 
-## 从源码构建
+## 从源码构建并打包 V9
 
-准备 Git、Rustup、MSVC C++ 构建工具及 Windows SDK。项目通过 [rust-toolchain.toml](rust-toolchain.toml) 指定 Rust 工具链。
+适用于 Windows x64。只编译 EXE 可跳过第 2、5 步。生成完整 ZIP 还需要自己保存的 **V9 原始发布包**，用于提供运行库、两套模型、配置、许可和启动脚本。仓库没有这些二进制文件，也没有配置下载地址。无需旧机器的 Cargo 缓存或本地打包脚本。
+
+### 1. 安装缺少的工具
+
+在管理员 PowerShell 中执行缺少的项目。已有 Visual Studio 时可通过安装器添加 C++ 桌面开发工作负载和 Windows SDK。LLVM 用于原生 Opus，找不到 clang-cl 时项目会回退到 Rust 解码器。
 
 ```powershell
-git clone --branch V9 --single-branch https://github.com/X-Minc/LMB-Minc.git
-cd LMB-Minc
-cargo build --locked --release -p larp --target x86_64-pc-windows-msvc
-cd launcher
-cargo build --locked --release -p larp-launcher --bin larp-launcher
+winget install -e --id Git.Git
+winget install -e --id Rustlang.Rustup
+winget install -e --id LLVM.LLVM
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
 ```
 
-这两条构建命令分别生成引擎和图形启动器。运行还需要匹配的运行库及自行合法取得的游戏文件。仓库不分发游戏内容、专有模型 DLL 或整合安装包。
+### 2. 从移动硬盘或共享目录复制原包
+
+将 D:\releases 改成旧机器上 releases 目录在新机器上的实际挂载路径。校验失败请检查文件版本和完整性。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$source = 'D:\releases\V9\LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64.zip'
+$base = "$HOME\Downloads\LMB-V9-base.zip"
+New-Item -ItemType Directory -Force "$HOME\Downloads" | Out-Null
+if ((Get-FileHash -LiteralPath $source).Hash -ne 'f162b127ea2130d45e7b0847a726caf17a5f47c2c5153cbbc1ca32fc772070fd') { throw 'Wrong base ZIP' }
+Copy-Item -LiteralPath $source -Destination $base
+```
+
+### 3. 拉取源码并检查依赖
+
+安装完成后重新打开普通 PowerShell，在同一个新窗口中依次执行第 3 至 5 步。已有 V9 源码时直接进入仓库根目录，跳过 git clone 及其后的 Assert-BuildExit 和 Set-Location。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+function Assert-BuildExit { if ($LASTEXITCODE -ne 0) { throw "Command failed ($LASTEXITCODE)" } }
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$vs) { throw 'Missing MSVC x64' }
+Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+$env:Path = "$env:ProgramFiles\LLVM\bin;$env:Path"
+$env:DXC = (Get-Command dxc.exe).Source
+Get-Command git.exe,rustup.exe,cl.exe,link.exe,rc.exe,dxc.exe,tar.exe
+if (Get-Command clang-cl.exe -ErrorAction SilentlyContinue) { Get-Command llvm-lib.exe }
+git clone --single-branch --branch V9 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V9
+Assert-BuildExit
+Set-Location LMB-Minc-V9
+$root = $PWD.Path
+if ((git branch --show-current) -ne 'V9') { throw 'Wrong branch' }
+$commit = git rev-parse HEAD
+Assert-BuildExit
+$triple = 'x86_64-pc-windows-msvc'
+rustup toolchain install 1.98.1-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
+Assert-BuildExit
+rustc -Vv
+Assert-BuildExit
+cargo fetch --locked --target $triple
+Assert-BuildExit
+Push-Location launcher
+try {
+    cargo fetch --locked --target $triple
+    Assert-BuildExit
+} finally { Pop-Location }
+```
+
+### 4. 编译两个引擎和图形启动器
+
+切换 CPU 参数前先保存上一个 EXE。启动器在自己的目录中构建，保留静态 CRT 配置。
+
+```powershell
+$out = (New-Item -ItemType Directory -Path "$root\target\V9-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force).FullName
+$oldFlags = $env:RUSTFLAGS
+try {
+    foreach ($cpu in 'x86-64-v3','znver5') {
+        $env:RUSTFLAGS = "-C target-cpu=$cpu"
+        cargo build --locked --release --target $triple -p larp --bin larp --target-dir "$root\target"
+        Assert-BuildExit
+        Copy-Item "$root\target\$triple\release\larp.exe" "$out\$cpu.exe"
+    }
+} finally { $env:RUSTFLAGS = $oldFlags }
+Push-Location launcher
+try {
+    cargo build --locked --release -p larp-launcher --bin larp-launcher --target-dir "$root\launcher\target"
+    Assert-BuildExit
+    Copy-Item .\target\release\larp-launcher.exe $out
+} finally { Pop-Location }
+Get-ChildItem "$out\*.exe"
+```
+
+### 5. 生成 ZIP、特性说明和校验文件
+
+解压已校验的原包，替换三个 EXE，更新构建信息及校验清单。提交号只标识已提交的代码。
+
+```powershell
+$base = "$HOME\Downloads\LMB-V9-base.zip"
+if ((Get-FileHash -LiteralPath $base).Hash -ne 'f162b127ea2130d45e7b0847a726caf17a5f47c2c5153cbbc1ca32fc772070fd') { throw 'Wrong base ZIP' }
+$folder = 'LarpMoreBetter-0.8.1'
+$pkg = "$out\$folder"
+tar.exe -xf $base -C $out
+Assert-BuildExit
+Copy-Item "$out\x86-64-v3.exe" "$pkg\bin\larp.exe" -Force
+Copy-Item "$out\znver5.exe" "$pkg\bin\larp-znver5.exe" -Force
+Copy-Item "$out\larp-launcher.exe" "$pkg\larp-launcher.exe" -Force
+Push-Location $pkg
+try {
+    $info = Get-Content bin\BUILD.txt | Where-Object { $_ -notmatch '^(build_date|engine_commit|launcher_commit|branch|.*\.sha256)=' }
+    $info += "branch=V9", "build_date=$(Get-Date -Format o)", "engine_commit=$commit", "launcher_commit=$commit"
+    foreach ($file in 'larp-launcher.exe','bin/larp.exe','bin/larp-znver5.exe') {
+        $info += "$file.sha256=$((Get-FileHash $file).Hash.ToLowerInvariant())"
+    }
+    Set-Content bin\BUILD.txt $info -Encoding ascii
+    $sums = Get-ChildItem -File -Recurse -Force | Sort-Object FullName | ForEach-Object {
+        $rel = $_.FullName.Substring($pkg.Length + 1).Replace('\','/')
+        if ($rel -ne 'bin/SHA256SUMS.txt') { "$((Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $rel" }
+    }
+    Set-Content bin\SHA256SUMS.txt $sums -Encoding ascii
+} finally { Pop-Location }
+$name = 'LarpMoreBetter-0.8.1-PR444-openNR-Auto-FP8-FP16-ResetTrace-V9-Win64'
+$zip = "$out\$name.zip"
+tar.exe -a -cf $zip -C $out $folder
+Assert-BuildExit
+tar.exe -tf $zip | Select-String 'exe$|BUILD.txt|SHA256SUMS.txt|nvngx_dlssnr.dll'
+Assert-BuildExit
+Copy-Item "$root\FEATURES.md" "$out\$name.md"
+"$((Get-FileHash $zip).Hash.ToLowerInvariant())  $name.zip" | Set-Content "$zip.sha256" -Encoding ascii
+Get-ChildItem "$out\$name.*"
+```
+
+成品保存在 `$out`。重新编译后哈希会变化，请保留原始 ZIP 供下次构建使用。启动前请自行准备合法取得的游戏文件。
 
 ### openNR 模型选择
 
