@@ -2,13 +2,13 @@
 
 **Windows x64 · Direct3D 12 · 社区维护版**
 
-LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。V10 最终版沿用 V10.4 的引擎改动，重点优化城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
+LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。V10 正式版汇总此前的优化，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
 
-[快速开始](#快速开始) · [V10 与 V9 的区别](#v10-与-v9-的区别) · [性能诊断](#性能诊断) · [源码构建](#源码构建) · [版本历史](#版本历史)
+[快速开始](#快速开始) · [相对 LMB 0.8.1 的变化](#相对-lmb-081-的变化) · [性能诊断](#性能诊断) · [源码构建](#源码构建)
 
 ## 快速开始
 
-1. 将 **LMB-Minc-V10-Win64** 发布包完整解压到新目录。GitHub 的 **Code → Download ZIP** 提供源码，需要先[编译打包](#源码构建)。
+1. 从 [V10 正式版](https://github.com/X-Minc/LMB-Minc/releases/tag/v10) 下载 `LMB-Minc-V10-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录构建提交。GitHub Release 下的 **Source code** 提供同版本源码。
 2. 双击 `start-portable.cmd` 启动便携版。脚本会在当前目录下创建 `appdata`，用于存放便携环境的应用数据。
 3. 在图形启动器中选择自己的游戏目录，确认图形设置后启动游戏。首次安装默认关闭性能悬浮窗和详细诊断。
 
@@ -16,6 +16,21 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 > 从测试版升级时，请使用新包内的 `start-portable.cmd`。旧测试目录中的 `Start-V10.cmd` 会尝试恢复旧引擎。
 
 升级前请备份原有的 `lmb.toml`。如果沿用旧配置，手动设置的值仍会生效。想体验 V10 默认设置，可以先用新包启动，再逐项迁移个人设置。
+
+可以在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-V10-Win64.zip -Algorithm SHA256`，将输出与 Release 中的 `LMB-Minc-V10-Win64.zip.sha256` 核对。
+
+## 相对 LMB 0.8.1 的变化
+
+对比基准是上游 `v0.8.1`（`82a3657`）。下表列出从该版本升级到 V10 时可用的主要改动与默认行为。
+
+| 范围 | V10 的变化 |
+| --- | --- |
+| DLSS 5 神经渲染 | 加入 PR #444 和 openNR 路径相关改动。启动器的 Auto 模式为 RTX 50 系列选择 FP8，为 RTX 20、30、40 系列选择社区 FP16，加载结果可通过诊断确认。 |
+| DLSS 超分辨率 | 兼容的普通 DLSS SR 实例可跨上下文复用。画质切档改变内部渲染分辨率时，V10 默认重建 SR 实例，并在后续常规清理周期内按显存压力复查最多三次。 |
+| 显存驻留与回收 | 根据预算和压力调节资源管理。在支持的显卡上默认启用 WDDM 驻留优先级，切档复查仅回收空闲资源。 |
+| 渲染与调度 | 优化描述符读取等待、临时纹理信息缓存、PSO 编译队列扫描和帧计时。上传缓冲区优先利用剩余空间，光追加速结构的资源表改用哈希集合去重。 |
+| 城区驾驶与资源加载 | 默认启用精确复制等待和短时队列轮询。依赖明确时，图形队列只等待相关的复制任务。 |
+| 性能诊断 | 图形启动器新增性能、神经渲染、DLSS 切档和 GPU 计时选项，支持导出诊断 ZIP。源码附带可生成 CSV 的 `tools/perf-v9.cjs`。首次安装默认关闭详细诊断和性能悬浮窗。 |
 
 ## V10 与 V9 的区别
 
@@ -122,10 +137,10 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 ### 获取源码
 
-在 PowerShell 中执行以下命令。已有 V10 源码时，直接进入仓库根目录。
+在 PowerShell 中执行以下命令，检出与正式发布包对应的源码。已有 V10 源码时，直接进入仓库根目录。
 
 ```powershell
-git clone --single-branch --branch V10 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V10
+git clone --single-branch --branch v10 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V10
 Set-Location LMB-Minc-V10
 ```
 
@@ -159,28 +174,15 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、说明和 SHA-256 校验文件位于 `target/dist/V10/` 下本次构建的子目录。
+第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、`README.md`、特性说明和 SHA-256 校验文件位于 `target/dist/V10/` 下本次构建的子目录。
 
 - `--no-upstream` 禁止自动下载上游发布包。
 - `--offline` 禁止下载运行库，并使用 Cargo 的 `--frozen` 模式。请提前准备工具链、依赖缓存和运行库。
 
 发布前请核对构建记录中的 Git 提交及工作区改动，并确认第三方文件的分发授权。请勿将运行库或模型提交到源码仓库。
 
-## 版本历史
-
-| 分支 | 主要变化 |
-| --- | --- |
-| [V3](https://github.com/X-Minc/LMB-Minc/tree/V3) | DLSS SR 跨上下文复用 |
-| [V4](https://github.com/X-Minc/LMB-Minc/tree/V4) | 自适应显存管理 |
-| [V5](https://github.com/X-Minc/LMB-Minc/tree/V5) | 描述符读取等待调度 |
-| [V6](https://github.com/X-Minc/LMB-Minc/tree/V6) | 渲染临时纹理信息缓存 |
-| [V7](https://github.com/X-Minc/LMB-Minc/tree/V7) | PSO 编译队列扫描 |
-| [V8](https://github.com/X-Minc/LMB-Minc/tree/V8) | 自适应帧计时 |
-| [V9](https://github.com/X-Minc/LMB-Minc/tree/V9) | 游戏性能、DLSS 5 和切档诊断 |
-| [V10](https://github.com/X-Minc/LMB-Minc/tree/V10) **Final** | 城区驾驶、显存管理与 DLSS 切档 |
-
 ## 问题反馈与致谢
 
 反馈问题时，请附上版本或提交号、显卡型号、驱动版本、分辨率、DLSS 档位、帧生成设置和复现步骤。分享日志前请检查并移除个人路径和账号信息。
 
-本分支由 X-Minc 独立维护，基于 [LarpMoreBetter](https://github.com/larp-more-better/larp-more-better) 的 `82a3657`，包含 PR #444 和 openNR 相关改动。许可证与第三方归属见 [LICENSE](LICENSE) 和 [CREDITS.md](CREDITS.md)。
+本项目由 X-Minc 独立维护，主线源码位于 `master`。许可证与第三方归属见源码中的 [LICENSE](LICENSE) 和 [CREDITS.md](CREDITS.md)，安装包内的对应说明位于 `bin/legal/`。

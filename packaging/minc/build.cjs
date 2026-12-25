@@ -142,7 +142,7 @@ function assemble(work, sources, binaries, version, commit, launcherCommit = com
     'bin/larp-znver5.exe': 'znver5.exe',
     'larp-launcher.exe': 'larp-launcher.exe'
   }
-  const info = ['LarpMoreBetter 0.8.1 for Windows x64', 'version=0.8.1', 'branch=' + version,
+  const info = ['LMB-Minc ' + version + ' for Windows x64', 'version=0.8.1', 'release=' + version,
     'build_date=' + new Date().toISOString(), 'engine_commit=' + commit, 'launcher_commit=' + launcherCommit,
     'cpu_variants=x86-64-v3,znver5', 'config_schema=1', 'shader_replace_files=0', 'sdk_layers_included=false']
   for (const [file, name] of Object.entries(programs)) {
@@ -155,7 +155,8 @@ function assemble(work, sources, binaries, version, commit, launcherCommit = com
   fs.writeFileSync(join(stage, 'bin/BUILD.txt'), info.join('\n') + '\n')
   fs.writeFileSync(join(stage, 'README.txt'), 'LMB-Minc ' + version +
     '\r\nExtract into a new directory. Run start-portable.cmd or larp-launcher.exe.\r\n' +
-    'Supply your own game files. See bin/legal for attribution and license information.\r\n')
+    'Supply your own game files. See README.md for release notes and bin/legal for licenses.\r\n')
+  copy('README.md', join(stage, 'README.md'))
   const sums = list(stage).map(file => sha(join(stage, file)) + '  ' + file)
   fs.writeFileSync(join(stage, 'bin/SHA256SUMS.txt'), sums.join('\n') + '\n')
   const name = manifest.name
@@ -172,6 +173,7 @@ function assemble(work, sources, binaries, version, commit, launcherCommit = com
   for (const file of original) {
     if (sha(join(stage, file)) !== sha(join(restored, file))) throw Error('Corrupt ZIP member: ' + file)
   }
+  copy('README.md', join(publish, 'README.md'))
   copy('FEATURES.md', join(publish, name + '.md'))
   fs.writeFileSync(zip + '.sha256', sha(zip) + '  ' + name + '.zip\n')
   const dest = resolve('target/dist', version, path.basename(work))
