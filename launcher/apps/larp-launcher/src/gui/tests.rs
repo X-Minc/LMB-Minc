@@ -173,6 +173,160 @@ fn write_logs(root: &Path, name: &str, body: &str) -> Result<()> {
 }
 
 #[test]
+fn picture_manager_roundtrip() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut a = app(temp.path())?;
+    let click_frame = |a: &mut AppState, id| -> Result<()> {
+        click(a, id)?;
+        frame(a)
+    };
+    a.save_now("夜间", |cfg| {
+        cfg.graphics.dlss_nr_intensity = 73;
+        cfg.display.frame_rate = 60;
+        cfg.display.vsync = true;
+        cfg.graphics.rt_ultra = "max".into();
+        cfg.graphics.card_budget = 6144;
+        cfg.graphics.adaptive_memory = "conservative".into();
+        for (key, value) in LIGHT_KEYS.into_iter().zip(["20", "40", "-2", "3"]) {
+            cfg.overrides.insert(key.into(), value.into());
+        }
+        cfg.overrides
+            .insert("LARP_PRIVATE".into(), "private".into());
+        Ok(())
+    })?;
+    click_frame(&mut a, NAV + 1)?;
+    click_frame(&mut a, PIC_OPEN)?;
+    click_frame(&mut a, PIC_NEW)?;
+    for c in "夜景".chars() {
+        a.input(Input::Char(c))?;
+    }
+    click_frame(&mut a, PIC_CONFIRM)?;
+    assert_eq!(a.active_preset(), "夜景");
+    if let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+        let img = a.software();
+        image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+            .context("preset preview")?
+            .save(PathBuf::from(out).join("presets.png"))?;
+    }
+    let file = temp.path().join("export.toml");
+    a.export_preset_file(file.clone())?;
+    let text = fs::read_to_string(&file)?;
+    assert!(!text.contains("LARP_PRIVATE") && !text.contains("[overrides]"));
+    assert!(text.contains("[minc_picture]"));
+    a.save_now("白天", |cfg| {
+        cfg.graphics.dlss_nr_intensity = 40;
+        cfg.display.frame_rate = 120;
+        cfg.display.vsync = false;
+        cfg.graphics.rt_ultra = "off".into();
+        cfg.graphics.adaptive_memory = "performance".into();
+        cfg.graphics.card_budget = 0;
+        for key in LIGHT_KEYS {
+            cfg.overrides.remove(key);
+        }
+        Ok(())
+    })?;
+    assert_eq!(a.active_preset(), "Custom");
+    click_frame(&mut a, PIC_NEW)?;
+    for c in "白天".chars() {
+        a.input(Input::Char(c))?;
+    }
+    a.input(Input::Key(13))?;
+    frame(&mut a)?;
+    let row = |a: &AppState, name: &str| {
+        PIC_FIRST
+            + 4 * (a.presets.iter().position(|p| p.name == name).unwrap() - BUILTIN_PRESETS.len())
+                as u32
+    };
+    let night = row(&a, "夜景");
+    let day = row(&a, "白天");
+    click_frame(&mut a, night)?;
+    a.reload_cfg();
+    assert_eq!(a.active_preset(), "夜景");
+    assert_eq!(a.cfg.graphics.dlss_nr_intensity, 73);
+    assert_eq!(a.cfg.graphics.adaptive_memory, "conservative");
+    assert_eq!(a.cfg.graphics.card_budget, 6144);
+    let disk = saved(&a)?;
+    assert_eq!(
+        (
+            disk.display.frame_rate,
+            disk.display.vsync,
+            disk.graphics.rt_ultra.as_str()
+        ),
+        (60, true, "max")
+    );
+    let (night_env, _) = frontier::v07_env(&a.root, &saved(&a)?, &frontier::Host::default())?;
+    for (key, expected) in LIGHT_KEYS.into_iter().zip(["20", "40", "-2", "3"]) {
+        assert_eq!(night_env.get(key).map(String::as_str), Some(expected));
+    }
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| light_value(&a.cfg, i)),
+        [20, 40, -2, 3]
+    );
+    frame(&mut a)?;
+    click_frame(&mut a, day)?;
+    assert_eq!([0, 1, 2, 3].map(|i| light_value(&a.cfg, i)), [0; 4]);
+    assert_eq!(a.cfg.graphics.dlss_nr_intensity, 40);
+    let disk = saved(&a)?;
+    assert_eq!(
+        (
+            disk.display.frame_rate,
+            disk.display.vsync,
+            disk.graphics.rt_ultra.as_str()
+        ),
+        (120, false, "off")
+    );
+    let (day_env, _) = frontier::v07_env(&a.root, &saved(&a)?, &frontier::Host::default())?;
+    for key in LIGHT_KEYS {
+        assert_eq!(day_env.get(key).map(String::as_str).unwrap_or("0"), "0");
+    }
+    click_frame(&mut a, day + 2)?;
+    a.input(Input::Char('版'))?;
+    click_frame(&mut a, PIC_CONFIRM)?;
+    assert_eq!(a.active_preset(), "白天版");
+    click_frame(&mut a, night + 1)?;
+    click_frame(&mut a, PIC_CANCEL)?;
+    click_frame(&mut a, night + 1)?;
+    click_frame(&mut a, PIC_CONFIRM)?;
+    assert_eq!(a.active_preset(), "夜景");
+    click_frame(&mut a, night + 3)?;
+    click_frame(&mut a, PIC_CONFIRM)?;
+    assert!(!a.presets.iter().any(|p| p.name == "夜景"));
+    a.import_preset_file(file)?;
+    assert_eq!(a.active_preset(), "夜景");
+    assert_eq!(light_value(&a.cfg, 3), 3);
+    assert_eq!(a.cfg.overrides["LARP_PRIVATE"], "private");
+    assert_eq!(a.cfg.graphics.dlss_nr_intensity, 73);
+    frame(&mut a)?;
+    click_frame(&mut a, pictures::PIC_RESET)?;
+    click_frame(&mut a, PIC_CONFIRM)?;
+    a.reload_cfg();
+    assert_eq!(light_value(&a.cfg, 3), 0);
+    assert_eq!(
+        a.cfg.graphics.card_budget,
+        LmbConfig::default().graphics.card_budget
+    );
+    assert_eq!(a.cfg.overrides["LARP_PRIVATE"], "private");
+    assert!(a.presets.iter().any(|p| p.name == "夜景"));
+    Ok(())
+}
+
+#[test]
+fn picture_import_validates_light_and_protects_private_keys() -> Result<()> {
+    assert!(presets::import_preset("[minc_picture]\nLARP_MINC_RAYS=120").is_err());
+    assert!(presets::import_preset("[minc_picture]\nLARP_MINC_HDR=-9").is_err());
+    let incoming = presets::import_preset(
+        "[minc_picture]\nLARP_MINC_GLOW=40\nLARP_FAKE=1\n[overrides]\nLARP_CACHE_DIR='foo'",
+    )?;
+    assert_eq!(incoming.stripped_keys.len(), 2);
+    let mut cfg = LmbConfig::default();
+    preset_library::apply(&mut cfg, &incoming.preset);
+    assert_eq!(light_value(&cfg, 0), 40);
+    assert!(!cfg.overrides.contains_key("LARP_FAKE"));
+    assert!(!cfg.overrides.contains_key("LARP_CACHE_DIR"));
+    Ok(())
+}
+
+#[test]
 fn chinese_catalog_coverage() {
     let mut missing = std::collections::BTreeSet::new();
     for row in ROWS.iter() {

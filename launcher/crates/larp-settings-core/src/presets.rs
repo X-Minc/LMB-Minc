@@ -188,7 +188,21 @@ pub fn apply_preset(doc: &mut LmbDoc, preset: &Preset) {
     }
     for (path, key, value) in preset.settings.entries() {
         if let [section] = path.as_slice() {
-            doc.set(section, key, value.clone());
+            if section == PICTURE {
+                if LIGHT_KEYS.contains(&key) {
+                    if let Some(LmbValue::Int(n)) = validated(PICTURE, key, value) {
+                        if n == 0 {
+                            doc.remove("overrides", key);
+                        } else {
+                            doc.set("overrides", key, n.to_string().as_str());
+                        }
+                    }
+                } else if let Some(v) = validated(PICTURE, key, value) {
+                    doc.set("graphics", key, v);
+                }
+            } else {
+                doc.set(section, key, value.clone());
+            }
         }
     }
 }
@@ -220,6 +234,92 @@ fn is_default_or_inherited(section: &str, key: &str, value: &LmbValue) -> bool {
     expected.is_some() && canonical_value(def, value) == expected
 }
 
+// Store only these numeric post-processing values in shareable files. Never import
+// arbitrary environment overrides, even when the file was created elsewhere.
+pub const LIGHT_KEYS: [&str; 4] = [
+    "LARP_MINC_GLOW",
+    "LARP_MINC_RAYS",
+    "LARP_MINC_SDR",
+    "LARP_MINC_HDR",
+];
+const PICTURE: &str = "minc_picture";
+
+fn picture_value(doc: &LmbDoc, key: &str) -> Option<LmbValue> {
+    if LIGHT_KEYS.contains(&key) {
+        let value = doc
+            .get("overrides", key)
+            .and_then(LmbValue::scalar_text)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        return validated(PICTURE, key, &LmbValue::Int(value));
+    }
+    let def = REGISTRY
+        .iter()
+        .find(|d| d.section == "graphics" && d.key == key)?;
+    validated(
+        PICTURE,
+        key,
+        doc.get("graphics", key)
+            .unwrap_or(&LmbValue::from(def.default)),
+    )
+}
+
+fn picture_keys() -> BTreeSet<(&'static str, &'static str)> {
+    let mut keys = all_quality_keys();
+    for def in REGISTRY {
+        if matches!(def.section, "graphics" | "display")
+            && def.surface == Surface::Both
+            && def.kind != crate::registry::Kind::Text
+        {
+            keys.insert((def.section, def.key));
+        }
+    }
+    keys.retain(|&(_, key)| {
+        !matches!(
+            key,
+            "profile" | "monitor" | "card_budget" | "adaptive_memory"
+        )
+    });
+    keys
+}
+
+/// Capture the complete picture without control bindings, launcher security or machine paths.
+pub fn capture_picture(doc: &LmbDoc, name: &str) -> Preset {
+    let mut settings = LmbDoc::new();
+    for (section, key) in picture_keys() {
+        if let Some(value) = doc
+            .get(section, key)
+            .and_then(|v| validated(section, key, v))
+        {
+            settings.set(section, key, value);
+        }
+    }
+    for key in LIGHT_KEYS
+        .into_iter()
+        .chain(["adaptive_memory", "card_budget"])
+    {
+        if let Some(value) = picture_value(doc, key) {
+            settings.set(PICTURE, key, value);
+        }
+    }
+    picture_preset(name.to_owned(), settings)
+}
+
+fn picture_preset(name: String, settings: LmbDoc) -> Preset {
+    let mut preset = Preset::new(name, settings);
+    // A complete capture resets inherited values. Legacy partial imports stay partial.
+    if LIGHT_KEYS
+        .iter()
+        .all(|k| preset.settings.get(PICTURE, k).is_some())
+    {
+        preset.inherit = picture_keys()
+            .into_iter()
+            .filter(|&(section, key)| preset.settings.get(section, key).is_none())
+            .collect();
+    }
+    preset
+}
+
 /// Compare template-owned values, independent of the previous preset label.
 pub fn detect_active_preset<'a>(doc: &LmbDoc, presets: &'a [Preset]) -> &'a str {
     presets
@@ -231,6 +331,9 @@ pub fn detect_active_preset<'a>(doc: &LmbDoc, presets: &'a [Preset]) -> &'a str 
                     let [section] = path.as_slice() else {
                         return false;
                     };
+                    if section == PICTURE {
+                        return picture_value(doc, key).as_ref() == Some(expected);
+                    }
                     let actual = doc.get(section, key);
                     actual == Some(expected)
                         || actual.is_some_and(|actual| {
@@ -271,7 +374,7 @@ pub fn import_preset(text: &str) -> Result<ImportedPreset, PresetError> {
         return Err(PresetError::Empty);
     }
     Ok(ImportedPreset {
-        preset: Preset::new(name, settings),
+        preset: picture_preset(name, settings),
         stripped_keys,
     })
 }
@@ -288,14 +391,18 @@ fn portable_settings(doc: &LmbDoc, strict: bool) -> Result<(LmbDoc, Vec<String>)
         }
         let direct = path.len() == 1;
         let allowed = direct
-            && (REGISTRY.iter().any(|def| {
-                def.section == section
-                    && def.key == key
-                    && (def.surface == Surface::Both || def.preset_scope == PresetScope::Quality)
-                    && def.kind != crate::registry::Kind::Text
-                    && !matches!(key, "card_budget" | "profile")
-            }) || (section == "raw_block"
-                && RAW_BLOCK_REGISTRY.iter().any(|raw| raw.key == key)));
+            && ((section == PICTURE
+                && (LIGHT_KEYS.contains(&key)
+                    || matches!(key, "adaptive_memory" | "card_budget")))
+                || REGISTRY.iter().any(|def| {
+                    def.section == section
+                        && def.key == key
+                        && (def.surface == Surface::Both
+                            || def.preset_scope == PresetScope::Quality)
+                        && def.kind != crate::registry::Kind::Text
+                        && !matches!(key, "card_budget" | "profile")
+                })
+                || (section == "raw_block" && RAW_BLOCK_REGISTRY.iter().any(|raw| raw.key == key)));
         if !allowed || value.as_str().is_some_and(looks_like_path) {
             stripped_keys.insert(format!("{section}.{key}"));
             continue;
@@ -326,6 +433,17 @@ fn looks_like_path(value: &str) -> bool {
 }
 
 fn validated(section: &str, key: &str, value: &LmbValue) -> Option<LmbValue> {
+    if section == PICTURE {
+        return match key {
+            "adaptive_memory" | "card_budget" => validated("graphics", key, value),
+            _ => {
+                let index = LIGHT_KEYS.iter().position(|k| *k == key)?;
+                let n = value.scalar_text()?.parse::<i64>().ok()?;
+                let range = if index < 2 { 0..=100 } else { -8..=8 };
+                range.contains(&n).then_some(LmbValue::Int(n))
+            }
+        };
+    }
     if section == "raw_block" {
         let raw = RAW_BLOCK_REGISTRY.iter().find(|raw| raw.key == key)?;
         let token = value.scalar_text()?;

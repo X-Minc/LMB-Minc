@@ -267,7 +267,7 @@ impl AppState {
         p.rect(Rect::new(x, y, 54., 30.), track, 15.);
         p.rect(Rect::new(x + 4. + dx, y + 4., 22., 22.), knob, 11.)
     }
-    fn back(&mut self, p: &mut Painter, x: f32, y: f32, title: &str) {
+    pub(super) fn back(&mut self, p: &mut Painter, x: f32, y: f32, title: &str) {
         self.button(
             p,
             BACK,
@@ -369,6 +369,7 @@ impl AppState {
                 | Page::Experimental
                 | Page::PreLaunch => self.list(&mut p, x + slide, y),
                 Page::Mods => self.paint_mods(&mut p, x + slide, y),
+                Page::Pictures => self.paint_pictures(&mut p, x + slide, y),
                 Page::Lighting => self.lighting(&mut p, x + slide, y),
                 Page::Diagnostics => self.diagnostics(&mut p, x + slide, y),
                 Page::Tools => self.tools(&mut p, x + slide, y),
@@ -983,6 +984,9 @@ impl AppState {
     fn list(&mut self, p: &mut Painter, x: f32, y: f32) {
         let title = self.page.section().unwrap().title();
         label(p, title, x + LIST_X, y + 140., 30., WHITE);
+        if self.page == Page::Graphics {
+            self.button(p, PIC_OPEN, Rect::new(x + SIDE_X, y + 106., SIDE_W, 40.), "画质预设管理", false);
+        }
         let bar = Rect::new(x + 420., y + 106., 382., 38.);
         let has_query = !self.settings_search.is_empty();
         p.rect(bar, BASE, 10.);

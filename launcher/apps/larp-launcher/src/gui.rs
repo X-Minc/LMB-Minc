@@ -41,6 +41,8 @@ mod launching;
 mod legacy_cache;
 mod mods_view;
 mod paint;
+mod pictures;
+use pictures::*;
 mod rows;
 pub mod smoke;
 #[cfg(test)]
@@ -180,11 +182,11 @@ const LIGHT_PAGE: u32 = 2070;
 const LIGHT_FIRST: u32 = 2071;
 const LIGHT_LAST: u32 = 2078;
 const LIGHT_RESET: u32 = 2079;
-const NR_FIRST: u32 = 2080;
-const NR_LAST: u32 = 2082;
+const NR_FIRST: u32 = 2085;
+const NR_LAST: u32 = 2087;
 const BEER_RESTORE: u32 = 2083;
 const LIGHT_HELP: u32 = 2084;
-const LIGHT_KEYS: [&str; 4] = ["LARP_MINC_GLOW", "LARP_MINC_RAYS", "LARP_MINC_SDR", "LARP_MINC_HDR"];
+const LIGHT_KEYS: [&str; 4] = presets::LIGHT_KEYS;
 const NR_LOOKS: [(&str, [u32; 4]); 3] = [
     ("Original", [100, 50, 50, 50]),
     ("Natural", [70, 40, 30, 40]),
@@ -293,6 +295,7 @@ pub(crate) enum Page {
     Shader,
     Saves,
     Snapshots,
+    Pictures,
     Lighting,
     Diagnostics,
     Overlay,
@@ -305,6 +308,7 @@ impl Page {
     fn tab(self) -> Option<usize> {
         match self {
             Self::Achievements => Self::Home.tab(),
+            Self::Pictures => Self::Graphics.tab(),
             Self::Shader | Self::Saves | Self::Snapshots | Self::Lighting | Self::Diagnostics => Self::Tools.tab(),
             page => PAGES.iter().position(|candidate| *candidate == page),
         }
@@ -463,6 +467,7 @@ pub struct AppState {
     preset_open: bool,
     open_choice: Option<usize>,
     preset_notice: Option<String>,
+    pictures: PictureManager,
     game_running: bool,
     next_game_probe: Instant,
     saved: LmbConfig,
@@ -694,6 +699,7 @@ impl AppState {
             preset_open: false,
             open_choice: None,
             preset_notice: None,
+            pictures: PictureManager::default(),
             game_running: false,
             next_game_probe: Instant::now(),
             saved: LmbConfig::default(),
@@ -1720,6 +1726,7 @@ impl AppState {
         self.reset_focus();
         self.cleanup.disarm();
         self.page = page;
+        self.pictures = PictureManager::default();
         self.typing = None;
         self.settings_search.clear();
         self.preset_open = false;
@@ -1771,6 +1778,7 @@ impl AppState {
             Page::Saves => SAVE_BACKUP,
             Page::Launching => CANCEL,
             Page::Crash => CRASH,
+            Page::Pictures => PIC_NEW,
             Page::Lighting => LIGHT_FIRST,
             Page::Diagnostics => DIAG_FIRST,
             Page::Snapshots => BACK,
@@ -2472,15 +2480,17 @@ impl AppState {
         if self.preset_notice.is_some() {
             self.log(&message);
         }
-        self.presets.push(imported.preset);
+        self.presets = preset_library::discover(&self.root);
+        if let Some(index) = self.selected() {
+            self.pictures.page = index.saturating_sub(BUILTIN_PRESETS.len()) / PIC_ROWS;
+        }
         self.toast(message, self.undo.clone());
         Ok(())
     }
     pub fn export_preset_file(&mut self, path: PathBuf) -> Result<()> {
-        let toml_text = larp_settings::preset_io::export_preset_document(
-            &self.settings,
-            preset_library::display_name(self.active_preset()),
-        );
+        let name = preset_library::display_name(self.active_preset());
+        let picture = presets::capture_picture(&self.settings, name);
+        let toml_text = presets::export_preset(&picture.settings, name);
         core::atomic(&path, toml_text.as_bytes()).context("Cannot write preset file")?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.toast(format!("Exported preset · {name}"), None);
@@ -2781,6 +2791,11 @@ impl AppState {
         }
         match id {
             NAV..=28 => self.goto(PAGES[(id - NAV) as usize]),
+            PIC_OPEN => {
+                self.presets = preset_library::discover(&root);
+                self.goto(Pictures);
+            }
+            PIC_NEW..=PIC_END if self.page == Pictures => self.picture_action(id)?,
             HOME_ACHIEVEMENTS_PILL | TOOLS_ACHIEVEMENTS => self.goto(Achievements),
             ACH_FILTER_BASE..=2012 => {
                 let idx = (id - ACH_FILTER_BASE) as usize;
@@ -3182,6 +3197,7 @@ impl AppState {
             BACK if self.page == Setup(1) && !self.cfg.meta.setup_done => return Ok(Action::Quit),
             BACK => self.goto(match self.page {
                 Setup(n) if n > 1 => Setup(n - 1),
+                Pictures => Graphics,
                 Shader | Saves | Snapshots | Overlay | Lighting | Diagnostics => Tools,
                 _ => Home,
             }),
@@ -3975,6 +3991,12 @@ impl AppState {
                 return Ok(Action::None);
             }
             Input::Char(c) => {
+                if self.page == Page::Pictures && self.pictures.entering_name() {
+                    if !c.is_control() && self.pictures.name.chars().count() < 80 {
+                        self.pictures.name.push(c);
+                    }
+                    return Ok(Action::None);
+                }
                 if c == '/' && self.typing.is_none() && !self.search_focused {
                     return self.input(Input::Search);
                 }
@@ -4049,6 +4071,15 @@ impl AppState {
             },
             Input::Key(k) => k,
         };
+        if self.page == Page::Pictures && self.pictures.pending.is_some() {
+            match key {
+                8 => { self.pictures.name.pop(); }
+                27 => self.picture_action(PIC_CANCEL)?,
+                13 => self.picture_action(PIC_CONFIRM)?,
+                _ => {}
+            }
+            return Ok(Action::None);
+        }
         if let Some((_, s)) = &mut self.typing {
             match key {
                 8 => {
