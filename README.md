@@ -2,13 +2,13 @@
 
 **Windows x64 · Direct3D 12 · 社区维护版**
 
-LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。1.0.0 是首个正式版，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
+LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。1.0.0 重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
 
 [快速开始](#快速开始) · [相对 LarpMoreBetter 0.8.1 的变化](#相对-larpmorebetter-081-的变化) · [性能诊断](#性能诊断) · [源码构建](#源码构建)
 
 ## 快速开始
 
-1. 从 [1.0.0 正式版](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.0.0) 下载 `LMB-Minc-1.0.0-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录打包和二进制构建提交。GitHub Release 的 **Source code** 提供同版本源码。
+1. 从 [1.0.0](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.0.0) 下载 `LMB-Minc-1.0.0-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录打包和二进制构建提交。GitHub Release 的 **Source code** 提供同版本源码。
 2. 双击 `start-portable.cmd` 启动便携版。脚本会在当前目录下创建 `appdata`，用于存放便携环境的应用数据。
 3. 在图形启动器中选择自己的游戏目录，确认图形设置后启动游戏。首次安装默认关闭性能悬浮窗和详细诊断。
 
