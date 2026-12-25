@@ -9,7 +9,8 @@ process.chdir(root)
 const { join, resolve, dirname } = path
 const options = new Set(process.argv.slice(2))
 const env = process.env
-const folder = 'LarpMoreBetter-0.8.1'
+const folder = manifest.name
+const upstreamFolder = path.basename(new URL(manifest.upstream.url).pathname, '.zip')
 const cache = resolve('target/minc-runtime')
 const local = resolve(env.LMB_RUNTIME_DIR || 'target/runtime-input')
 const models = resolve(env.LMB_MODEL_DIR || local)
@@ -85,7 +86,7 @@ function prepare(work) {
     if (!valid(archive, manifest.upstream.sha256)) throw Error('Upstream archive checksum failed')
     const entries = output('tar.exe', ['-tf', archive]).split(/\r?\n/)
     for (const file of fetchable()) {
-      const member = entries.find(e => e === file || e === folder + '/' + file)
+      const member = entries.find(e => e === file || e === upstreamFolder + '/' + file)
       if (!member) continue
       extract(archive, member, tmp)
       accept(file, tmp)
@@ -123,7 +124,7 @@ function compile(dest) {
   copy('launcher/target/release/larp-launcher.exe', join(dest, 'larp-launcher.exe'))
 }
 
-function assemble(work, sources, binaries, version, commit, launcherCommit = commit) {
+function assemble(work, sources, binaries, version, commit, launcherCommit = commit, packageCommit = commit) {
   const stage = join(work, folder)
   for (const [file, src] of sources) {
     const target = join(stage, file)
@@ -142,8 +143,9 @@ function assemble(work, sources, binaries, version, commit, launcherCommit = com
     'bin/larp-znver5.exe': 'znver5.exe',
     'larp-launcher.exe': 'larp-launcher.exe'
   }
-  const info = ['LMB-Minc ' + version + ' for Windows x64', 'version=0.8.1', 'release=' + version,
-    'build_date=' + new Date().toISOString(), 'engine_commit=' + commit, 'launcher_commit=' + launcherCommit,
+  const info = ['LMB-Minc ' + version + ' for Windows x64', 'version=' + version, 'release=' + version,
+    'build_date=' + new Date().toISOString(), 'package_commit=' + packageCommit,
+    'engine_commit=' + commit, 'launcher_commit=' + launcherCommit,
     'cpu_variants=x86-64-v3,znver5', 'config_schema=1', 'shader_replace_files=0', 'sdk_layers_included=false']
   for (const [file, name] of Object.entries(programs)) {
     const target = join(stage, file)

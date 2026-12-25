@@ -1,44 +1,44 @@
-# LMB-Minc V10
+# LMB-Minc 1.0.0
 
 **Windows x64 · Direct3D 12 · 社区维护版**
 
-LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。V10 正式版汇总此前的优化，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
+LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。1.0.0 是首个正式版，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
 
 [快速开始](#快速开始) · [相对 LMB 0.8.1 的变化](#相对-lmb-081-的变化) · [性能诊断](#性能诊断) · [源码构建](#源码构建)
 
 ## 快速开始
 
-1. 从 [V10 正式版](https://github.com/X-Minc/LMB-Minc/releases/tag/v10) 下载 `LMB-Minc-V10-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录构建提交。GitHub Release 下的 **Source code** 提供同版本源码。
+1. 从 [1.0.0 正式版](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.0.0) 下载 `LMB-Minc-1.0.0-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录打包和二进制构建提交。GitHub Release 的 **Source code** 提供同版本源码。
 2. 双击 `start-portable.cmd` 启动便携版。脚本会在当前目录下创建 `appdata`，用于存放便携环境的应用数据。
 3. 在图形启动器中选择自己的游戏目录，确认图形设置后启动游戏。首次安装默认关闭性能悬浮窗和详细诊断。
 
 > [!WARNING]
 > 从测试版升级时，请使用新包内的 `start-portable.cmd`。旧测试目录中的 `Start-V10.cmd` 会尝试恢复旧引擎。
 
-升级前请备份原有的 `lmb.toml`。如果沿用旧配置，手动设置的值仍会生效。想体验 V10 默认设置，可以先用新包启动，再逐项迁移个人设置。
+升级前请备份原有的 `lmb.toml`。如果沿用旧配置，手动设置的值仍会生效。想体验 1.0.0 默认设置，可以先用新包启动，再逐项迁移个人设置。启动器中的 `0.8.1` 是上游引擎兼容版本。
 
-可以在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-V10-Win64.zip -Algorithm SHA256`，将输出与 Release 中的 `LMB-Minc-V10-Win64.zip.sha256` 核对。
+可以在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.0.0-Win64.zip -Algorithm SHA256`，将输出与 Release 中的 `LMB-Minc-1.0.0-Win64.zip.sha256` 核对。
 
 ## 相对 LMB 0.8.1 的变化
 
-对比基准是上游 `v0.8.1`（`82a3657`）。下表列出从该版本升级到 V10 时可用的主要改动与默认行为。
+对比基准是上游 `v0.8.1`（`82a3657`）。下表列出从该版本升级到 1.0.0 时可用的主要改动与默认行为。
 
-| 范围 | V10 的变化 |
+| 范围 | 1.0.0 的变化 |
 | --- | --- |
 | DLSS 5 神经渲染 | 加入 PR #444 和 openNR 路径相关改动。启动器的 Auto 模式为 RTX 50 系列选择 FP8，为 RTX 20、30、40 系列选择社区 FP16，加载结果可通过诊断确认。 |
-| DLSS 超分辨率 | 兼容的普通 DLSS SR 实例可跨上下文复用。画质切档改变内部渲染分辨率时，V10 默认重建 SR 实例，并在后续常规清理周期内按显存压力复查最多三次。 |
+| DLSS 超分辨率 | 设置 `LARP_DLSS_SR_REUSE=1` 可启用兼容的普通 DLSS SR 实例跨上下文复用。画质切档改变内部渲染分辨率时，默认重建 SR 实例，并在后续常规清理周期内按显存压力复查最多三次。 |
 | 显存驻留与回收 | 根据预算和压力调节资源管理。在支持的显卡上默认启用 WDDM 驻留优先级，切档复查仅回收空闲资源。 |
 | 渲染与调度 | 优化描述符读取等待、临时纹理信息缓存、PSO 编译队列扫描和帧计时。上传缓冲区优先利用剩余空间，光追加速结构的资源表改用哈希集合去重。 |
 | 城区驾驶与资源加载 | 默认启用精确复制等待和短时队列轮询。依赖明确时，图形队列只等待相关的复制任务。 |
 | 性能诊断 | 图形启动器新增性能、神经渲染、DLSS 切档和 GPU 计时选项，支持导出诊断 ZIP。源码附带可生成 CSV 的 `tools/perf-v9.cjs`。首次安装默认关闭详细诊断和性能悬浮窗。 |
 
-## V10 与 V9 的区别
+## 相对 V9 测试版的变化
 
-| 场景 | V10 的变化 |
+| 场景 | 1.0.0 的变化 |
 | --- | --- |
 | 城区驾驶和地图加载 | 默认开启精确复制等待。GPU 队列只等待本次提交依赖的复制任务，依赖不明确时仍会完整等待。 |
 | 队列同步 | 默认先轮询内存值，最多持续 250 微秒，再进入休眠。这可能增加 CPU 占用。 |
-| 显存管理 | V9 在自动模式下仅对 10 GiB 及以上显卡启用驻留优先级。V10 将默认范围扩展到所有支持该功能的显卡，包括 6 GiB 和 8 GiB 型号。 |
+| 显存管理 | V9 在自动模式下仅对 10 GiB 及以上显卡启用驻留优先级。1.0.0 将默认范围扩展到所有支持该功能的显卡，包括 6 GiB 和 8 GiB 型号。 |
 | DLSS 画质切换 | 内部渲染分辨率变化时，默认重新创建超分辨率实例。随后在常规清理周期内最多复查三次显存压力，只回收空闲资源。 |
 | 资源上传和光追 | 上传缓冲区优先利用剩余空间，光追加速结构的资源表改用哈希集合去重。 |
 
@@ -56,11 +56,11 @@ LARP_RESIDENCY_PRIORITY = "1" # 显存驻留优先级
 ```
 
 **已知问题**
-V10.4 的可选 Frame Warp UAV 交换链测试在一台 RTX 5060 上返回 `DXGI_ERROR_INVALID_CALL`。关闭两项队列优化后仍能复现，对实际游戏的影响尚未确认。
+可选 Frame Warp UAV 交换链测试曾在一台 RTX 5060 上返回 `DXGI_ERROR_INVALID_CALL`。关闭两项队列优化后仍能复现，对实际游戏的影响尚未确认。
 
 ## 性能诊断
 
-在启动器中打开 **Tools → Performance diagnostics**，按需要勾选项目，下一次启动游戏时生效。V10 沿用 V9 的日志格式，日志中的 `V9` 前缀是正常现象。
+在启动器中打开 **Tools → Performance diagnostics**，按需要勾选项目，下一次启动游戏时生效。1.0.0 沿用 V9 的日志格式，日志中的 `V9` 前缀是正常现象。
 
 | 遇到的问题 | 建议开启 | 重点查看 |
 | --- | --- | --- |
@@ -137,14 +137,14 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 ### 获取源码
 
-在 PowerShell 中执行以下命令，检出与正式发布包对应的源码。已有 V10 源码时，直接进入仓库根目录。
+在 PowerShell 中执行以下命令，检出与正式发布包对应的源码。已有 1.0.0 源码时，直接进入仓库根目录。
 
 ```powershell
-git clone --single-branch --branch v10 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-V10
-Set-Location LMB-Minc-V10
+git clone --single-branch --branch v1.0.0 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.0.0
+Set-Location LMB-Minc-1.0.0
 ```
 
-只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/V10/`。制作完整便携包请继续以下步骤。
+只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/1.0.0/`。制作完整便携包请继续以下步骤。
 
 ### 准备运行库和模型
 
@@ -174,7 +174,7 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、`README.md`、特性说明和 SHA-256 校验文件位于 `target/dist/V10/` 下本次构建的子目录。
+第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、`README.md`、特性说明和 SHA-256 校验文件位于 `target/dist/1.0.0/` 下本次构建的子目录。
 
 - `--no-upstream` 禁止自动下载上游发布包。
 - `--offline` 禁止下载运行库，并使用 Cargo 的 `--frozen` 模式。请提前准备工具链、依赖缓存和运行库。
