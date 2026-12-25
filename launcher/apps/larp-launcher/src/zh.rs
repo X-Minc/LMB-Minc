@@ -2,6 +2,14 @@
 use regex::{Regex, RegexSet};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
+#[path = "../../../../crates/larp-core/src/system_language.rs"]
+mod system_language;
+
+pub fn enabled(language: &str) -> bool {
+    static SYSTEM_CHINESE: LazyLock<bool> = LazyLock::new(system_language::prefers_simplified_chinese);
+    language.eq_ignore_ascii_case("zh-CN") || (language.eq_ignore_ascii_case("auto") && *SYSTEM_CHINESE)
+}
+
 struct Catalog {
     labels: HashMap<String, String>,
     patterns: RegexSet,

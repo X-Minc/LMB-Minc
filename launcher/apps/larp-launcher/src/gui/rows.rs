@@ -93,6 +93,7 @@ fn place_after(rows: &mut Vec<Row>, key: &str, neighbour: &str) {
 
 fn about(key: &str) -> &'static str {
     match key {
+        "language" => "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
         "fg_backend" => {
             "Auto picks for you: Streamline (Skodar) on RTX 40/50 with DLSS (RTX 20/30 too once the MFG Unlocker is installed), XeSS when XeSS is the upscaler, and FSR on AMD, Intel and everything else. Streamline (Skodar) is NVIDIA DLSS frame generation with multi-frame. DLSS NGX is the older NVIDIA path, 2x only. MVFG is the engine's own generator, 2x to 6x on any GPU. FSR runs on any GPU at 2x. XeSS reaches 4x on Intel Arc."
         }
@@ -318,6 +319,13 @@ impl Row {
             && let Some(backend) = FgBackend::from_token(raw)
         {
             return backend.label().into();
+        }
+        if self.key == "language" {
+            return match raw {
+                "en" => "English",
+                "zh-CN" => "简体中文",
+                _ => "Follow system",
+            }.into();
         }
         match raw {
             "vanilla" | "game" if self.key == "hdr_tonemap" => "Vanilla (Game)".into(),

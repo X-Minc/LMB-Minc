@@ -429,6 +429,7 @@ pub(super) fn label(s: &str) -> &str {
         "LMB SETTINGS" => "LMB 设置",
         "LOADING PIPELINES" => "正在加载管线",
         "Labs" => "实验",
+        "Follow system" => "跟随系统",
         "Language" => "语言",
         "Latency" => "延迟",
         "Legacy RT reflection denoiser bypass." => "旧版光追反射降噪绕过方式。",

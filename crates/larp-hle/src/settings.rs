@@ -687,6 +687,9 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if value.is_empty() || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
         return None;
     }
+    if s.key == "language" && value.eq_ignore_ascii_case("auto") {
+        return Some(None);
+    }
     if value.eq_ignore_ascii_case("default") || (s.key == "resolution" && value.eq_ignore_ascii_case("match_monitor")) {
         return Some(None);
     }

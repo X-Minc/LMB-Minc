@@ -16,6 +16,7 @@ pub(crate) const fn of(id: SettingId) -> Option<&'static Canon> {
         SettingId::Sharpening => Some(&Canon { section: "graphics", key: "sharpening", tokens: &["0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"] }),
         SettingId::TextureDetail => Some(&Canon { section: "graphics", key: "texture_detail", tokens: &["full", "1 level down", "2 levels down"] }),
         SettingId::MotionBlur => Some(&Canon { section: "graphics", key: "motion_blur", tokens: &["off", "on", "on", "on", "on", "on", "on"] }),
+        SettingId::Language => Some(&Canon { section: "ui", key: "language", tokens: &["auto", "en", "zh-CN"] }),
         SettingId::PerfHud => Some(&Canon { section: "ui", key: "perf_overlay", tokens: &["off", "mini", "medium"] }),
         SettingId::Prompts => Some(&Canon { section: "controls", key: "prompts", tokens: &["auto", "xbox", "playstation", "keys", "steam"] }),
         SettingId::ReduceMotion => Some(&Canon { section: "ui", key: "reduce_motion", tokens: &["off", "on"] }),

@@ -341,7 +341,10 @@ impl AppState {
         text.set_scale(s);
         packet.reset(spec, self.seq);
         let mut p = Painter::new(&mut packet, &mut text);
-        p.translate = crate::zh::translate;
+        let language = self.settings.get("ui", "language").and_then(|v| v.as_str()).unwrap_or("auto");
+        if crate::zh::enabled(language) {
+            p.translate = crate::zh::translate;
+        }
         p.s = s;
         p.begin_slot(SLOT_MIDDLE);
         if self.page != Page::Home {

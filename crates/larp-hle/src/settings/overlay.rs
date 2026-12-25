@@ -56,6 +56,7 @@ const SHARPEN_MODES: [&str; 2] = ["nis", "cas"];
 
 fn link(id: SettingId) -> Link {
     match id {
+        SettingId::Language => Link::Opt { key: "language", picks: &["", "en", "zh-CN"] },
         SettingId::Upscaler => Link::Upscaler,
         SettingId::RayReconstruction => Link::RayReconstruction,
         SettingId::DlssPreset => Link::Kept {
@@ -331,7 +332,6 @@ fn link(id: SettingId) -> Link {
         | SettingId::HudScale
         | SettingId::VramLimit
         | SettingId::NvapiCvv
-        | SettingId::Language
         | SettingId::HdrExposure
         | SettingId::HdrHighlights
         | SettingId::HdrShadows

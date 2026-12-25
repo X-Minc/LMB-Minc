@@ -73,7 +73,7 @@ fn select_index<T: AsRef<str>>(
 pub fn initialize(explicit: Option<&str>) {
     let specified = explicit.map(str::trim).filter(|tag| !tag.is_empty());
     let env = specified.is_none().then(|| std::env::var(LANGUAGE).ok()).flatten();
-    let system = std::iter::once_with(system_languages).flatten();
+    let system = std::iter::once_with(system_ui_tag);
     let idx = select_index(specified, env.as_deref(), system);
     SELECTED.store(idx, Ordering::Release);
 }
@@ -85,45 +85,17 @@ pub fn set_language(tag: Option<&str>) {
         Some(t) if !t.eq_ignore_ascii_case("auto") && !t.eq_ignore_ascii_case("system") => {
             find_index(t).unwrap_or(ENGLISH)
         }
-        _ => system_languages().into_iter().find_map(|t| find_index(&t)).unwrap_or(ENGLISH),
+        _ => find_index(system_ui_tag()).unwrap_or(ENGLISH),
     };
     SELECTED.store(idx, Ordering::Release);
 }
 
-#[cfg(windows)]
-fn system_languages() -> Vec<String> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, names: *mut u16, size: *mut u32) -> i32;
-    }
+#[path = "system_language.rs"]
+mod system_language;
 
-    const MUI_LANGUAGE_NAME: u32 = 8;
-    let (mut count, mut size) = (0, 0);
-    // SAFETY: a null buffer queries the required count of UTF-16 units.
-    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut size) } == 0 {
-        return Vec::new();
-    }
-    let mut names = vec![0; size as usize];
-    // SAFETY: the UTF-16 output buffer contains size units.
-    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut size) } == 0 {
-        return Vec::new();
-    }
-    names
-        .split(|&unit| unit == 0)
-        .take_while(|tag| !tag.is_empty())
-        .map(String::from_utf16_lossy)
-        .collect()
+fn system_ui_tag() -> &'static str {
+    if system_language::prefers_simplified_chinese() { "zh-CN" } else { "en" }
 }
-
-#[cfg(not(windows))]
-fn system_languages() -> Vec<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .into_iter()
-        .find_map(|key| std::env::var(key).ok().filter(|tag| !tag.is_empty()))
-        .into_iter()
-        .collect()
-}
-
 fn current_catalog() -> &'static Catalog {
     let idx = SELECTED.load(Ordering::Acquire);
     if idx < CATALOGS.len() {

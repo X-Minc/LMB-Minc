@@ -46,6 +46,24 @@ fn wanted(s: &State, key: &str) -> Option<&'static str> {
 }
 
 #[test]
+fn language_round_trips_between_f10_and_launcher() {
+    use super::super::lmb_config::{LmbDocument, read_game_settings, set_game_setting};
+    let id = SettingId::Language;
+    let path = scratch("language").join("settings.ini");
+    let mut state = fresh(path.clone());
+    assert_eq!(boot_from(&state).known(id), Some(0));
+    let mut doc = LmbDocument::from_file_text("[graphics.game]\nlanguage = \"en\"\n");
+    assert!(read_game_settings(&doc).contains(&("language".into(), "en".into())));
+    for (pick, token) in [(2, "zh-CN"), (1, "en"), (0, "auto")] {
+        assert_eq!(change(&mut state, id, pick), Ok(Takes::Now));
+        assert_eq!(boot_from(&fresh(path.clone())).known(id), Some(pick));
+        set_game_setting(&mut doc, "language", wanted(&state, "language").unwrap_or("default"));
+        doc = LmbDocument::from_file_text(&doc.to_file_text());
+        assert!(read_game_settings(&doc).contains(&("language".into(), token.into())));
+    }
+}
+
+#[test]
 fn restored_advanced_rows_use_the_engine_options_and_full_ranges() {
     use larp_ingame_ui::settings::Rows;
 
@@ -89,7 +107,7 @@ fn restored_advanced_rows_use_the_engine_options_and_full_ranges() {
         }
         count += 1;
     }
-    assert_eq!(count, 27);
+    assert_eq!(count, 26);
 
     let path = scratch("full-hdr-range").join("settings.ini");
     let mut state = fresh(path.clone());

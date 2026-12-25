@@ -1168,6 +1168,7 @@ fn format_value(val: &LmbValue) -> String {
 /// Canonical `(section, key)` where a `larp-game::settings::SETTINGS` key lives in `lmb.toml`.
 pub fn game_setting_location<'a>(key: &'a str) -> (&'static str, &'a str) {
     match key {
+        "language" => ("ui", key),
         "resolution" | "frame_rate" | "hdr_peak_nits" => ("display", key),
         "hdr_game_nits" => ("display", "hdr_paper_white"),
         "first_person" | "first_person_fov" => ("controls", key),
@@ -1188,6 +1189,7 @@ pub const FIRST_PERSON_FOV_DEGREES: std::ops::RangeInclusive<i64> = 60..=120;
 
 /// Canonical `(section, key, engine_key)` for canonical game settings outside `[graphics.game]`.
 pub const CANONICAL_GAME_KEYS: &[(&str, &str, &str)] = &[
+    ("ui", "language", "language"),
     ("display", "resolution", "resolution"),
     ("display", "frame_rate", "frame_rate"),
     ("display", "hdr_peak_nits", "hdr_peak_nits"),
@@ -1331,6 +1333,7 @@ pub fn toml_to_engine_game_value(key: &str, val: &LmbValue) -> Option<String> {
 pub fn engine_game_value_to_toml(key: &str, text: &str) -> Option<LmbValue> {
     let t = text.trim();
     match key {
+        "language" if t.is_empty() || t.eq_ignore_ascii_case("default") => Some(LmbValue::Str("auto".into())),
         "resolution" => {
             if t.is_empty() || t.eq_ignore_ascii_case("default") {
                 Some(LmbValue::Str("match_monitor".to_owned()))

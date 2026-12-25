@@ -327,6 +327,26 @@ fn picture_import_validates_light_and_protects_private_keys() -> Result<()> {
 }
 
 #[test]
+fn language_choices_save_and_reload() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    let i = key("language");
+    assert_eq!(a.selected_token(i), "auto");
+    for token in ["zh-CN", "en", "auto"] {
+        a.set_row(i, token)?;
+        assert!(a.pending.is_some());
+        a.pending = Some(Instant::now());
+        a.poll()?;
+        assert_eq!(ROWS[i].get(&saved(&a)?), token);
+        assert_eq!(a.selected_token(i), token);
+        frame(&mut a)?;
+    }
+    assert!(crate::zh::enabled("zh-CN"));
+    assert!(!crate::zh::enabled("en"));
+    Ok(())
+}
+
+#[test]
 fn chinese_catalog_coverage() {
     let mut missing = std::collections::BTreeSet::new();
     for row in ROWS.iter() {
@@ -336,7 +356,7 @@ fn chinese_catalog_coverage() {
             }
         }
     }
-    missing.retain(|s| !matches!(s.as_str(), "Aces" | "CAS" | "DLSS" | "DLSS NGX" | "Dice" | "DittoSR" | "FP16" | "FP8" | "FSR" | "J" | "K" | "L" | "M" | "MVFG" | "NIS" | "PsychoV" | "Reflex" | "Reinhard" | "RenoDRT" | "RenoDX" | "Series S" | "Series X" | "Steam" | "Streamline (Skodar)" | "Vodka" | "Xbox" | "XeSS"));
+    missing.retain(|s| !matches!(s.as_str(), "English" | "简体中文" | "Aces" | "CAS" | "DLSS" | "DLSS NGX" | "Dice" | "DittoSR" | "FP16" | "FP8" | "FSR" | "J" | "K" | "L" | "M" | "MVFG" | "NIS" | "PsychoV" | "Reflex" | "Reinhard" | "RenoDRT" | "RenoDX" | "Series S" | "Series X" | "Steam" | "Streamline (Skodar)" | "Vodka" | "Xbox" | "XeSS"));
     assert!(missing.is_empty(), "Untranslated settings: {missing:?}");
     let t = larp_ui::text::TextSystem::new();
     assert!(t.missing_glyphs("简体中文图形启动器设置").is_empty());
@@ -346,6 +366,8 @@ fn chinese_catalog_coverage() {
 fn chinese_settings_search_and_layout() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut a = app(dir.path())?;
+    a.set_row(key("language"), "zh-CN")?;
+    a.flush()?;
     for i in 0..9 {
         click(&mut a, NAV + i)?;
         frame(&mut a)?;

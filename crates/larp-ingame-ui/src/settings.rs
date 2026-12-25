@@ -513,7 +513,6 @@ impl SettingId {
             Self::HudScale => Some("hud_scale"),
             Self::VramLimit => Some("vram_limit"),
             Self::NvapiCvv => Some("nvapi_cvv"),
-            Self::Language => Some("language"),
             Self::HdrExposure => Some("hdr_exposure"),
             Self::HdrHighlights => Some("hdr_highlights"),
             Self::HdrShadows => Some("hdr_shadows"),
@@ -986,14 +985,17 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         "Changes the size of the radar at the bottom left.",
         "100% keeps its original size."
     ),
-    game_row!(
-        Language,
-        OverlayHud,
-        Choice,
-        "Language",
-        "Sets the language for the menu and performance HUD.",
-        "Default follows the system language."
-    ),
+    SettingSpec {
+        id: SettingId::Language,
+        label: "Language",
+        home: Tab::OverlayHud,
+        advanced: false,
+        when: When::Now,
+        control: Control::Choice,
+        options: &["Follow system", "English", "简体中文"],
+        default: 0,
+        blurb: ["Sets the language for the menu and performance HUD.", "Default follows the system language."],
+    },
     SettingSpec {
         id: SettingId::PerfHud,
         label: "Performance Overlay",
