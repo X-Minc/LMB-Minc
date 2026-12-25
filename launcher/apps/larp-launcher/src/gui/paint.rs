@@ -367,6 +367,7 @@ impl AppState {
                 | Page::Experimental
                 | Page::PreLaunch => self.list(&mut p, x + slide, y),
                 Page::Mods => self.paint_mods(&mut p, x + slide, y),
+                Page::Lighting => self.lighting(&mut p, x + slide, y),
                 Page::Diagnostics => self.diagnostics(&mut p, x + slide, y),
                 Page::Tools => self.tools(&mut p, x + slide, y),
                 Page::Achievements => self.paint_achievements(&mut p, x + slide, y),
@@ -1642,6 +1643,33 @@ impl AppState {
         );
     }
 
+    fn lighting(&mut self, p: &mut Painter, x: f32, y: f32) {
+        self.back(p, x, y, "Lighting and rendering");
+        self.button(p, LIGHT_HELP, Rect::new(x + 754., y + 116., 220., 40.), "Help (Chinese)", false);
+        for (i, title) in ["Highlight compression", "Light streak suppression", "SDR exposure offset", "HDR exposure offset"].iter().enumerate() {
+            let top = y + 185. + i as f32 * 61.;
+            let value = light_value(&self.cfg, i);
+            let text = if i < 2 { format!("{value}%") } else { format!("{:+.2} EV", value as f32 * 0.25) };
+            label(p, title, x + 52., top + 27., 19., WHITE);
+            label(p, &text, x + 647., top + 27., 18., CYAN);
+            for (j, sign) in ["-", "+"].iter().enumerate() {
+                self.button(p, LIGHT_FIRST + (2*i+j) as u32, Rect::new(x + 540. + j as f32 * 240., top, 76., 40.), sign, false);
+            }
+        }
+        let g = &self.cfg.graphics;
+        let now = [g.dlss_nr_intensity, g.dlss_nr_structure, g.dlss_nr_tone, g.dlss_nr_skin];
+        let look = NR_LOOKS.iter().find(|l| l.1 == now).map_or("Custom", |l| l.0);
+        label(p, &format!("DLSS 5 look: {look}   (requires DLSS 5)"), x + 52., y + 465., 19., WHITE);
+        for (i, (name, values)) in NR_LOOKS.iter().enumerate() {
+            self.button(p, NR_FIRST + i as u32, Rect::new(x + 52. + i as f32 * 300., y + 487., 280., 44.), name, *values == now);
+        }
+        self.button(p, LIGHT_RESET, Rect::new(x + 52., y + 563., 280., 44.), "Reset lighting", false);
+        if beer_rr::can_restore(&self.cfg) {
+            self.button(p, BEER_RESTORE, Rect::new(x + 352., y + 563., 440., 44.), "Restore settings before Beer RR", false);
+        }
+        label(p, "Restart the game to apply. Streak filtering may soften fine bright details.", x + 52., y + 666., 16., SUB);
+    }
+
     fn diagnostics(&mut self, p: &mut Painter, x: f32, y: f32) {
         self.back(p, x, y, "Performance diagnostics");
         let flags = diagnostic_flags(&self.cfg);
@@ -1677,7 +1705,8 @@ impl AppState {
         let enabled = diagnostic_flags(&self.cfg).iter().filter(|&&v| v).count();
         let diag_title = format!("Performance diagnostics  {enabled}/4");
         self.button(p, DIAG_PAGE, Rect::new(x + 156., y + 118., 338., 36.), &diag_title, enabled > 0);
-        let status_fit = fit(p, &status_line, 440., 15.);
+        self.button(p, LIGHT_PAGE, Rect::new(x + 506., y + 118., 180., 36.), "Lighting", false);
+        let status_fit = fit(p, &status_line, 285., 15.);
         let status_col = if self.update.is_some() { CYAN } else { SUB };
         p.text_right(&status_fit, x + 984., y + 141., ty(15.), status_col, false);
         let check_label = if self.update_job.is_some() {

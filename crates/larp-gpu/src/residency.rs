@@ -219,6 +219,8 @@ struct Pending {
 struct Paging {
     free: Vec<PagingFence>,
     pending: Vec<Pending>,
+    counts: std::collections::BTreeMap<usize, usize>,
+    misses: u8,
 }
 
 // SAFETY: D3D12 fences and resources are free-threaded.
@@ -233,6 +235,8 @@ const MAX_FREE_FENCES: usize = 64;
 static PAGING: Mutex<Paging> = Mutex::new(Paging {
     free: Vec::new(),
     pending: Vec::new(),
+    counts: std::collections::BTreeMap::new(),
+    misses: 0,
 });
 
 struct PagingEvent(Option<HANDLE>);
@@ -380,6 +384,7 @@ pub(crate) fn enqueue(device: &ID3D12Device, resource: &ID3D12Resource) -> bool 
         return false;
     }
     f.value = value;
+    *p.counts.entry(resource.as_raw() as usize).or_default() += 1;
     p.pending.push(Pending {
         device: device_key,
         resource: resource.clone(),
@@ -424,6 +429,12 @@ fn prune(p: &mut Paging, retired: &mut Vec<ID3D12Resource>, excess_fences: &mut 
         let completed = unsafe { p.pending[i].fence.GetCompletedValue() };
         if completed >= p.pending[i].value {
             let done = p.pending.swap_remove(i);
+            let key = done.resource.as_raw() as usize;
+            let count = p.counts.get_mut(&key).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                p.counts.remove(&key);
+            }
             retired.push(done.resource);
             if completed != u64::MAX {
                 let pf = PagingFence {
@@ -450,6 +461,7 @@ fn prune(p: &mut Paging, retired: &mut Vec<ID3D12Resource>, excess_fences: &mut 
 pub(crate) fn delay_for_test(device: &ID3D12Device, resource: &ID3D12Resource) -> ID3D12Fence {
     let fence = unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
     let mut p = paging();
+    *p.counts.entry(resource.as_raw() as usize).or_default() += 1;
     p.pending.push(Pending {
         device: device_key_of(resource).unwrap(),
         fence: fence.clone(),
@@ -590,6 +602,13 @@ fn settle_pending(resource: &ID3D12Resource, nonblocking: bool) -> Result<(), Op
     let key = resource.as_raw() as usize;
     let waits: Vec<_> = {
         let mut p = paging();
+        if !p.counts.contains_key(&key) {
+            // Periodically reclaim completed work even during a run of unrelated lookups.
+            p.misses = (p.misses + 1) % 64;
+            if p.misses != 0 {
+                return Ok(());
+            }
+        }
         let waits = p.pending.iter().filter(|e| e.resource.as_raw() as usize == key).map(|e| {
             PublicationFence { fence: e.fence.clone(), value: e.value }
         }).collect();

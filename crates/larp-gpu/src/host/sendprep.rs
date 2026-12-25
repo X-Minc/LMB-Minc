@@ -336,10 +336,10 @@ fn plan_bounds(sums: &[Summary]) -> Vec<usize> {
 /// Cheap zero-allocation weight pre-check: returns `true` only if `hosts`
 /// reaches `MIN_WEIGHT`, stopping as soon as the threshold is crossed so small
 /// submissions skip cloning `line` and allocating per-list `Summary` vectors.
-fn reaches_min_weight(hosts: &[Vec<&super::HostList>]) -> bool {
+fn reaches_min_weight(hosts: &[&[&super::HostList]]) -> bool {
     let mut weight = 0u64;
     for group in hosts {
-        for h in group {
+        for &h in *group {
             let d = h.deferred();
             weight += 1 + d.copies.len() as u64;
             if weight >= MIN_WEIGHT {
@@ -388,7 +388,14 @@ fn execute_locked(
         let (taken, order) = crate::list::detach(lists);
         return host.execute_late_locked(submitted, stages, taken, order, queue, [0; 2]);
     }
-    let hosts: Vec<Vec<&super::HostList>> = lists.iter().map(|&l| crate::list::host_lists_of(l)).collect();
+    let mut flat = Vec::with_capacity(lists.len());
+    let mut ranges = Vec::with_capacity(lists.len());
+    for &item in lists.iter() {
+        let start = flat.len();
+        crate::list::append_host_lists(item, &mut flat);
+        ranges.push(start..flat.len());
+    }
+    let hosts: Vec<_> = ranges.into_iter().map(|r| &flat[r]).collect();
     if !reaches_min_weight(&hosts) {
         STATS[S_SKIP_WEIGHT].fetch_add(1, Relaxed);
         drop(hosts);

@@ -173,6 +173,39 @@ fn write_logs(root: &Path, name: &str, body: &str) -> Result<()> {
 }
 
 #[test]
+fn lighting_controls_save_and_restore() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut a = app(root)?;
+    click(&mut a, NAV + 8)?;
+    frame(&mut a)?;
+    click(&mut a, LIGHT_PAGE)?;
+    frame(&mut a)?;
+    assert_eq!(a.page, Page::Lighting);
+    for id in [LIGHT_FIRST + 3, LIGHT_LAST - 1, NR_FIRST + 1] {
+        click(&mut a, id)?;
+        frame(&mut a)?;
+    }
+    let mut cfg = store::load_lmb(root)?;
+    assert_eq!(light_value(&cfg, 1), 10);
+    assert_eq!(light_value(&cfg, 3), -1);
+    assert_eq!(cfg.graphics.dlss_nr_intensity, 70);
+    click(&mut a, LIGHT_RESET)?;
+    assert_eq!(light_value(&store::load_lmb(root)?, 1), 0);
+    rows::ROWS[rows::index("rr_raw")].set(&mut cfg, "off");
+    let before = cfg.document();
+    beer_rr::enable(&mut cfg);
+    let mut cfg = LmbConfig::parse(&cfg.serialize())?;
+    assert!(beer_rr::can_restore(&cfg));
+    beer_rr::restore(&mut cfg);
+    for k in ["upscaler", "ray_reconstruction", "rt_ultra", "rr_rt_blend", "rr_raw"] {
+        let row = &rows::ROWS[rows::index(k)];
+        assert_eq!(row.value(&before), row.value(&cfg.document()));
+    }
+    Ok(())
+}
+
+#[test]
 fn v9_diagnostics_controls_save_and_export() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

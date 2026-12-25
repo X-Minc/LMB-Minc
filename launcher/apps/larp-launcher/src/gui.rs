@@ -176,6 +176,38 @@ const PAGEFILE_SETTINGS: u32 = 2057;
 const MFG_INSTALL: u32 = 2058;
 const MFG_REMOVE: u32 = 2059;
 const HEALTH_ROW: u32 = 2060;
+const LIGHT_PAGE: u32 = 2070;
+const LIGHT_FIRST: u32 = 2071;
+const LIGHT_LAST: u32 = 2078;
+const LIGHT_RESET: u32 = 2079;
+const NR_FIRST: u32 = 2080;
+const NR_LAST: u32 = 2082;
+const BEER_RESTORE: u32 = 2083;
+const LIGHT_HELP: u32 = 2084;
+const LIGHT_KEYS: [&str; 4] = ["LARP_MINC_GLOW", "LARP_MINC_RAYS", "LARP_MINC_SDR", "LARP_MINC_HDR"];
+const NR_LOOKS: [(&str, [u32; 4]); 3] = [
+    ("Original", [100, 50, 50, 50]),
+    ("Natural", [70, 40, 30, 40]),
+    ("Enhanced", [100, 65, 60, 55]),
+];
+
+fn light_value(cfg: &LmbConfig, i: usize) -> i32 {
+    let value = cfg.overrides.get(LIGHT_KEYS[i]).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+    if i < 2 { value.clamp(0, 100) } else { value.clamp(-8, 8) }
+}
+
+fn adjust_light(cfg: &mut LmbConfig, id: u32) {
+    let i = ((id - LIGHT_FIRST) / 2) as usize;
+    let (step, min, max) = if i < 2 { (10, 0, 100) } else { (1, -8, 8) };
+    let delta = if (id - LIGHT_FIRST) % 2 == 0 { -step } else { step };
+    let v = (light_value(cfg, i) + delta).clamp(min, max);
+    if v == 0 {
+        cfg.overrides.remove(LIGHT_KEYS[i]);
+    } else {
+        cfg.overrides.insert(LIGHT_KEYS[i].into(), v.to_string());
+    }
+}
+
 const DIAG_PAGE: u32 = 2061;
 const DIAG_FIRST: u32 = 2062;
 const DIAG_LAST: u32 = 2065;
@@ -240,6 +272,7 @@ pub(crate) enum Page {
     Shader,
     Saves,
     Snapshots,
+    Lighting,
     Diagnostics,
     Overlay,
     Experimental,
@@ -251,7 +284,7 @@ impl Page {
     fn tab(self) -> Option<usize> {
         match self {
             Self::Achievements => Self::Home.tab(),
-            Self::Shader | Self::Saves | Self::Snapshots | Self::Diagnostics => Self::Tools.tab(),
+            Self::Shader | Self::Saves | Self::Snapshots | Self::Lighting | Self::Diagnostics => Self::Tools.tab(),
             page => PAGES.iter().position(|candidate| *candidate == page),
         }
     }
@@ -1714,6 +1747,7 @@ impl AppState {
             Page::Saves => SAVE_BACKUP,
             Page::Launching => CANCEL,
             Page::Crash => CRASH,
+            Page::Lighting => LIGHT_FIRST,
             Page::Diagnostics => DIAG_FIRST,
             Page::Snapshots => BACK,
         };
@@ -3124,7 +3158,7 @@ impl AppState {
             BACK if self.page == Setup(1) && !self.cfg.meta.setup_done => return Ok(Action::Quit),
             BACK => self.goto(match self.page {
                 Setup(n) if n > 1 => Setup(n - 1),
-                Shader | Saves | Snapshots | Overlay | Diagnostics => Tools,
+                Shader | Saves | Snapshots | Overlay | Lighting | Diagnostics => Tools,
                 _ => Home,
             }),
             PLAY | DONE => {
@@ -3406,6 +3440,29 @@ impl AppState {
                 })?;
             }
             DIAG_PAGE => self.goto(Diagnostics),
+            LIGHT_PAGE => self.goto(Lighting),
+            LIGHT_FIRST..=LIGHT_LAST | LIGHT_RESET | NR_FIRST..=NR_LAST | BEER_RESTORE => {
+                self.save_now("Lighting and rendering", |cfg| {
+                    match id {
+                        LIGHT_RESET => for key in LIGHT_KEYS { cfg.overrides.remove(key); },
+                        BEER_RESTORE => beer_rr::restore(cfg),
+                        NR_FIRST..=NR_LAST => {
+                            let g = &mut cfg.graphics;
+                            [g.dlss_nr_intensity, g.dlss_nr_structure, g.dlss_nr_tone, g.dlss_nr_skin] =
+                                NR_LOOKS[(id - NR_FIRST) as usize].1;
+                        }
+                        _ => adjust_light(cfg, id),
+                    }
+                    Ok(())
+                })?;
+            }
+            LIGHT_HELP => {
+                use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+                // SAFETY: the title and text are static UTF-16 strings.
+                unsafe {
+                    let _ = MessageBoxW(None, w!("高光压缩可减弱灯光亮度。细光线抑制可减淡放射状亮线，也可能削弱细小亮纹。建议从 20% 开始。\n曝光按 SDR 和 HDR 分开调整，每档 0.25 EV。重置只清除这四项。\nDLSS 5 预设依次为原始、自然、增强，仅调整参数。恢复按钮可撤销最近一次开启 Beer RR 时的五项设置。\n修改后重新启动游戏。"), w!("光照与渲染"), MB_OK);
+                }
+            }
             DIAG_FIRST..=DIAG_LAST | DIAG_ALL | DIAG_NONE => {
                 self.save_now("Performance diagnostics", |cfg| {
                     let mut flags = diagnostic_flags(cfg);

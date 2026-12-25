@@ -170,6 +170,8 @@ const VALUE_WATCH: std::time::Duration = std::time::Duration::from_micros(100);
 fn watch_values() {
     crate::host::frame_thread();
     let fast = crate::perf_flags::fast_value_watch();
+    let mut budget = SPIN_BUDGET;
+    let (mut hits, mut total) = (0u64, 0u64);
     loop {
         wait_to_stand();
         if fast {
@@ -178,9 +180,21 @@ fn watch_values() {
                 value_met_now,
                 || STANDING.load(Ordering::Acquire),
                 value_met_hit,
-                SPIN_BUDGET,
+                budget,
                 VALUE_WATCH,
             );
+            hits += watched.spin_hits;
+            total += watched.spin_hits + watched.sleep_hits;
+            if total >= 32 {
+                let us = budget.as_micros() as u64;
+                budget = std::time::Duration::from_micros(if hits * 4 < total {
+                    (us / 2).max(25)
+                } else {
+                    (us + 25).min(250)
+                });
+                hits = 0;
+                total = 0;
+            }
             SPIN_HITS.fetch_add(watched.spin_hits, Ordering::Relaxed);
             SLEEP_HITS.fetch_add(watched.sleep_hits, Ordering::Relaxed);
             WAIT_US.fetch_add(watched.wait_us, Ordering::Relaxed);
@@ -377,10 +391,10 @@ fn submit_cut(this: This, lists: &[This]) {
         // and come back, with their tables' slots, when they are settled.
         host.execute_late_lists(&lists[..first], crate::queues::for_kind(queue(this).kind));
     } else if first > 0 {
-        let now: Vec<_> = lists[..first]
-            .iter()
-            .flat_map(|&l| crate::list::host_lists_of(l))
-            .collect();
+        let mut now = Vec::with_capacity(first);
+        for &item in &lists[..first] {
+            crate::list::append_host_lists(item, &mut now);
+        }
         host.execute(&now);
         // They have run: their descriptor tables' slots are free again, as
         // on the path without cuts ([`execute`]). This path replaced that
@@ -908,10 +922,10 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
         if kept {
             return;
         }
-        let host_lists: Vec<_> = lists
-            .iter()
-            .flat_map(|&l| crate::list::host_lists_of(l))
-            .collect();
+        let mut host_lists = Vec::with_capacity(lists.len());
+        for &item in lists.iter() {
+            crate::list::append_host_lists(item, &mut host_lists);
+        }
         host.execute(&host_lists);
         crate::list::tables_done(lists);
         // What the lists wrote at the bottom of the pipe may be a fence

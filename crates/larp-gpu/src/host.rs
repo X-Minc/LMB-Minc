@@ -1189,6 +1189,8 @@ pub(crate) mod perf_trace {
             let [p50, p95, p99, ge40, ge50] = self.summarize();
             let [max, worst_draws, worst_wait, worst_pso, fg] = std::mem::take(&mut self.worst);
             let gaps = self.gaps.len();
+            let slow = &self.gaps[gaps - gaps.div_ceil(100)..];
+            let low1 = 1e6 * slow.len() as f64 / slow.iter().map(|&v| v as f64).sum::<f64>().max(1.0);
             self.gaps.clear();
             self.seq += 1;
             if crate::nr::perf::enabled() {
@@ -1208,7 +1210,7 @@ pub(crate) mod perf_trace {
                 "V9 perf seq={} frames={frames:.0} window_ms={:.1} fps={fps:.2} gaps={gaps} p50_us={p50} p95_us={p95} p99_us={p99} max_us={max} ge40ms={ge40} ge50ms={ge50} \
                  draws_avg={draws:.1} prep_ms_avg={cpu:.3} gpu_wait_ms_avg={wait:.3} upload_mb_avg={upload:.3} pending={pending} \
                  delta_valid={} rt_builds={builds} rt_updates={updates} tex_made={made} pso_wait_us={pso} \
-                 used_mib={used} budget_mib={budget} shared_mib={shared} worst_draws={worst_draws} worst_wait_us={worst_wait} worst_pso_us={worst_pso} worst_fg_code={fg}",
+                 used_mib={used} budget_mib={budget} shared_mib={shared} low1_fps={low1:.2} worst_draws={worst_draws} worst_wait_us={worst_wait} worst_pso_us={worst_pso} worst_fg_code={fg}",
                 self.seq, elapsed.as_secs_f64() * 1000.0, counts.is_some());
         }
     }
