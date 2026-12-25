@@ -1696,7 +1696,11 @@ impl AppState {
             self.button(p, *id, Rect::new(x + 48. + i as f32 * 298., y + 573., 284., 48.), title, *id == DIAG_EXPORT);
         }
         label(p, "Export the latest session before starting another game. Only diagnostic lines are included.", x + 48., y + 663., 16., SUB);
-        label(p, "For a lighter capture, enable Game performance and DLSS 5 only.", x + 48., y + 696., 16., SUB);
+        if self.last_sample.as_ref().is_none_or(|(time, _)| time.elapsed() >= Duration::from_secs(1)) {
+            self.last_sample = Some((Instant::now(), latest_performance(&self.root)));
+        }
+        let sample = self.last_sample.as_ref().and_then(|(_, text)| text.as_deref());
+        label(p, sample.unwrap_or("Enable Game performance to see FPS and VRAM samples here."), x + 48., y + 696., 16., CYAN);
     }
 
     fn tools(&mut self, p: &mut Painter, x: f32, y: f32) {

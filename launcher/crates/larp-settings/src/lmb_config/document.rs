@@ -20,6 +20,7 @@ const SECTIONS: &[&str] = &[
     "mods",
     "achievements",
     "overrides",
+    "minc_beer_backup",
     "raw_block",
 ];
 

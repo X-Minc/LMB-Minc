@@ -173,6 +173,16 @@ fn write_logs(root: &Path, name: &str, body: &str) -> Result<()> {
 }
 
 #[test]
+fn performance_preview_uses_complete_samples() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_logs(dir.path(), "play.log.err", "V9 perf fps=55.5 low1_fps=34 used_mib=500 budget_mib=1000 shared_mib=-1\nV9 perf fps=1")?;
+    let line = latest_performance(dir.path()).unwrap();
+    assert!(line.contains("FPS 55.5") && line.contains("1% low 34"));
+    assert!(line.contains("500 / 1000 MiB") && line.contains("Shared --"));
+    Ok(())
+}
+
+#[test]
 fn lighting_controls_save_and_restore() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -1166,6 +1176,9 @@ fn cancel_stops_the_supervisor() -> Result<()> {
 fn crash_page_decodes_device_removed_with_hashes() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
+    // These fixtures assert the NVIDIA-specific recovery menu.
+    a.hw.vendor = Some(0x10de);
+    a.hw.gpu = Some("NVIDIA GeForce RTX 4090".into());
     let (code, _) = launch(&mut a);
     let exit = 0x887A0005_u32 as i32;
     write_logs(
@@ -1218,6 +1231,9 @@ fn crash_page_decodes_device_removed_with_hashes() -> Result<()> {
 fn crash_page_offers_v3_for_illegal_instruction() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
+    // These fixtures assert the NVIDIA-specific recovery menu.
+    a.hw.vendor = Some(0x10de);
+    a.hw.gpu = Some("NVIDIA GeForce RTX 4090".into());
     let (code, _) = launch(&mut a);
     let exit = 0xC000001D_u32 as i32;
     write_logs(

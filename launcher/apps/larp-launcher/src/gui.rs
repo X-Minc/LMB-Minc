@@ -219,6 +219,27 @@ fn diagnostic_flags(cfg: &LmbConfig) -> [bool; 4] {
     frontier::DIAGNOSTIC_KEYS.map(|key| cfg.overrides.get(key).is_some_and(|v| v == "1"))
 }
 
+// Read only the end of the log, even after long sessions. Ignore incomplete writes.
+fn latest_performance(root: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(core::inside(root, Path::new("logs/play.log.err")).ok()?).ok()?;
+    let offset = file.metadata().ok()?.len().saturating_sub(65536);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::new();
+    file.take(65536).read_to_end(&mut buf).ok()?;
+    let log = String::from_utf8_lossy(&buf);
+    let (complete, _) = log.rsplit_once('\n')?;
+    let (_, fields) = complete.rsplit_once("V9 perf ")?;
+    let line = fields.lines().next()?;
+    let metric = |name: &str| {
+        line.split_whitespace().find_map(|s| s.strip_prefix(name))
+            .filter(|s| s.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0))
+            .unwrap_or("--")
+    };
+    Some(format!("Last sample    FPS {}    1% low {}    VRAM {} / {} MiB    Shared {} MiB",
+        metric("fps="), metric("low1_fps="), metric("used_mib="), metric("budget_mib="), metric("shared_mib=")))
+}
+
 fn export_diagnostics(root: &Path) -> Result<PathBuf> {
     use std::io::{BufRead, BufReader, Write};
     let source = core::inside(root, Path::new("logs/play.log.err"))?;
@@ -466,6 +487,7 @@ pub struct AppState {
     rollback: Option<updater::RollbackInfo>,
     http: Http,
     page: Page,
+    last_sample: Option<(Instant, Option<String>)>,
     focus: u32,
     down: Option<(u32, Part)>,
     hover: Option<u32>,
@@ -695,6 +717,7 @@ impl AppState {
             rollback,
             http,
             page: Page::Home,
+            last_sample: None,
             focus: PLAY,
             down: None,
             hover: None,
