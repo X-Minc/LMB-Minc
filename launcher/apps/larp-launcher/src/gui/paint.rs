@@ -239,17 +239,18 @@ impl AppState {
             }
         }
         let size = if id == PLAY { 25. } else { 16. };
-        let t = fit(p, s, r.w - 16., size);
+        let t = fit(p, s, r.w - if id == PLAY { 44. } else { 16. }, size);
         p.text_center(
             &t,
-            r.x + r.w * 0.5 + if id == PLAY { 12. } else { 0. },
+            r.x + r.w * 0.5 + if id == PLAY { 14. } else { 0. },
             r.y + r.h * 0.5 + size * 0.35,
             ty(size),
             if hot || active { DARK } else { WHITE },
         );
         if id == PLAY {
+            let left = r.x + r.w * 0.5 - p.measure(&t, ty(size), false) * 0.5 - 14.;
             p.shape(
-                Rect::new(r.x + r.w * 0.5 - 53., r.y + r.h * 0.5 - 10., 17., 20.),
+                Rect::new(left, r.y + r.h * 0.5 - 10., 17., 20.),
                 Shape::TriangleRight,
                 DARK,
             );
