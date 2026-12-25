@@ -46,7 +46,7 @@ pub(super) fn label(p: &mut Painter, s: &str, x: f32, y: f32, size: f32, c: Rgba
     p.text(s, x, y, ty(size), c, false);
 }
 pub(super) fn fit(p: &mut Painter, s: &str, w: f32, size: f32) -> String {
-    let mut t = s.chars().take(150).collect::<String>();
+    let mut t = (p.translate)(s).chars().take(150).collect::<String>();
     if p.measure(&t, ty(size), false) > w {
         while p.measure(&t, ty(size), false) > w - 22. && !t.is_empty() {
             t.pop();
@@ -340,6 +340,7 @@ impl AppState {
         text.set_scale(s);
         packet.reset(spec, self.seq);
         let mut p = Painter::new(&mut packet, &mut text);
+        p.translate = crate::zh::translate;
         p.s = s;
         p.begin_slot(SLOT_MIDDLE);
         if self.page != Page::Home {

@@ -132,6 +132,18 @@ impl GlyphAtlas {
     }
 }
 
+// Share the system CJK font between windows and atlas generations.
+fn chinese_font() -> Option<&'static Font> {
+    static FONT: std::sync::OnceLock<Option<Font>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let root = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
+        ["msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc"].iter().find_map(|file| {
+            let data = std::fs::read(root.join(file)).ok()?;
+            Font::from_bytes(data, FontSettings { scale: 64.0, ..Default::default() }).ok()
+        })
+    }).as_ref()
+}
+
 pub struct TextSystem {
     fonts: [Font; 2],
     cache: HashMap<(Weight, u32, char), AtlasGlyph>,
@@ -202,8 +214,16 @@ impl TextSystem {
         }
     }
 
+    fn face(&self, weight: Weight, c: char) -> &Font {
+        let latin = self.font(weight);
+        if c as u32 >= 0x2e80 && latin.lookup_glyph_index(c) == 0 {
+            return chinese_font().unwrap_or(latin);
+        }
+        latin
+    }
+
     pub fn has_glyph(&self, weight: Weight, c: char) -> bool {
-        c == ' ' || self.font(weight).lookup_glyph_index(c) != 0
+        c == ' ' || self.face(weight, c).lookup_glyph_index(c) != 0
     }
 
     pub fn missing_glyphs(&self, text: &str) -> Vec<char> {
@@ -231,7 +251,7 @@ impl TextSystem {
         if let Some(g) = self.cache.get(&key) {
             return *g;
         }
-        let (metrics, coverage) = self.font(weight).rasterize(c, key.1 as f32 / 4.0);
+        let (metrics, coverage) = self.face(weight, c).rasterize(c, key.1 as f32 / 4.0);
         if metrics.width == 0 || metrics.height == 0 {
             let g = AtlasGlyph {
                 uv: [0; 4],

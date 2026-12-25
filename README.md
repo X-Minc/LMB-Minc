@@ -1,36 +1,36 @@
-# LMB-Minc 1.1.0-rc1
+# LMB-Minc 1.1.1-rc1
 
 **Windows x64 · Direct3D 12 · 社区维护版**
 
-LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。1.1.0-rc1 是候选版，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
+LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。1.1.1-rc1 是候选版，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
 
 [快速开始](#快速开始) · [相对 LarpMoreBetter 0.8.1 的变化](#相对-larpmorebetter-081-的变化) · [性能诊断](#性能诊断) · [源码构建](#源码构建)
 
-## 1.1.0-rc1 使用说明
+## 1.1.1-rc1 使用说明
 
-本次候选版将性能和画质改动合并测试。升级请解压到新目录并备份个人配置。
+图形启动器默认使用简体中文。设置页支持中文名称和英文关键词搜索。硬件型号、技术缩写、文件路径和配置键保留原文。请确保 Windows 已安装微软雅黑、黑体或宋体。升级请解压到新目录并备份个人配置。
 
-- 在 Tools → Lighting 调整光效，修改后重启游戏。Help (Chinese) 打开中文说明。灯光射线太长可先试 Light streak suppression 20%，灯芯太亮再试 Highlight compression 20%。两项默认关闭，前者按相邻像素减弱细亮线，可能影响高亮细节。后者压缩高光，不能修改游戏内部光晕半径或射线长度。
-- SDR 和 HDR 各有独立曝光偏移，每档 0.25 EV，与全局曝光相加后限制在 ±2 EV。Reset lighting 清除以上四项。
-- DLSS 5 预设按强度、结构、色调、皮肤排列。Original 为 100/50/50/50，Natural 为 70/40/30/40，Enhanced 为 100/65/60/55。其他组合显示 Custom。预设只调整参数，需另行启用 DLSS 5。
-- 在本版启动器开启 Beer RR 后，可在 Lighting 恢复开启前的五项设置。再次开启时会更新备份。
-- GPU 提交复用同一批次的命令列表容器，按资源索引筛选等待，上传优先利用最合适的剩余空间。Tools → Performance diagnostics 可查看最近完整采样的帧率、显存用量、预算和共享内存。性能日志 low1_fps 根据当前窗口最慢 1% 帧的平均耗时换算，短窗口可能只包含一帧。实际收益需在同场景测量。
+- 在“工具 → 光照设置”中调整光效，修改后重启游戏。点击“使用说明”查看调节建议。灯光射线太长可先将“细光线抑制”调至 20%，灯芯太亮再将“高光压缩”调至 20%。两项默认关闭，前者按相邻像素减弱细亮线，可能影响高亮细节。后者压缩高光，不能修改游戏内部光晕半径或射线长度。
+- SDR 和 HDR 各有独立曝光偏移，每档 0.25 EV，与全局曝光相加后限制在 ±2 EV。“重置光照”清除以上四项。
+- DLSS 5 预设按强度、结构、色调、皮肤排列。原始 为 100/50/50/50，自然 为 70/40/30/40，增强 为 100/65/60/55。其他组合显示“自定义”。预设只调整参数，需另行启用 DLSS 5。
+- 在本版启动器开启 Beer RR 后，可在“光照设置”中恢复开启前的五项设置。再次开启时会更新备份。
+- GPU 提交复用同一批次的命令列表容器，按资源索引筛选等待，上传优先利用最合适的剩余空间。工具 → 性能诊断 可查看最近完整采样的帧率、显存用量、预算和共享内存。性能日志 low1_fps 根据当前窗口最慢 1% 帧的平均耗时换算，短窗口可能只包含一帧。实际收益需在同场景测量。
 
 ## 快速开始
 
-1. 从 [1.1.0-rc1 候选版](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.0-rc1) 下载 `LMB-Minc-1.1.0-rc1-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录打包和二进制构建提交。GitHub Release 的 **Source code** 提供同版本源码。
+1. 从 [1.1.1-rc1 候选版](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.1-rc1) 下载 `LMB-Minc-1.1.1-rc1-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录打包和二进制构建提交。GitHub Release 的 **Source code** 提供同版本源码。
 2. 双击 `start-portable.cmd` 启动便携版。脚本会在当前目录下创建 `appdata`，用于存放便携环境的应用数据。
 3. 在图形启动器中选择自己的游戏目录，确认图形设置后启动游戏。首次安装默认关闭性能悬浮窗和详细诊断。
 
-从 LarpMoreBetter 0.8.1 迁移时，请先备份原有的 `lmb.toml`。可以先用 1.1.0-rc1 的默认设置启动，再逐项迁移个人设置。启动器中的 `0.8.1` 是上游引擎兼容版本。
+从 LarpMoreBetter 0.8.1 迁移时，请先备份原有的 `lmb.toml`。可以先用 1.1.1-rc1 的默认设置启动，再逐项迁移个人设置。启动器中的 `0.8.1` 是上游引擎兼容版本。
 
-可以在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.1.0-rc1-Win64.zip -Algorithm SHA256`，将输出与 Release 中的 `LMB-Minc-1.1.0-rc1-Win64.zip.sha256` 核对。
+可以在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.1.1-rc1-Win64.zip -Algorithm SHA256`，将输出与 Release 中的 `LMB-Minc-1.1.1-rc1-Win64.zip.sha256` 核对。
 
 ## 相对 LarpMoreBetter 0.8.1 的变化
 
-对比基准是上游 `v0.8.1`（`82a3657`）。下表列出从该版本升级到 1.1.0-rc1 时可用的主要改动与默认行为。
+对比基准是上游 `v0.8.1`（`82a3657`）。下表列出从该版本升级到 1.1.1-rc1 时可用的主要改动与默认行为。
 
-| 范围 | 1.1.0-rc1 的变化 |
+| 范围 | 1.1.1-rc1 的变化 |
 | --- | --- |
 | DLSS 5 神经渲染 | 加入 PR #444 和 openNR 路径相关改动。启动器的 Auto 模式为 RTX 50 系列选择 FP8，为 RTX 20、30、40 系列选择社区 FP16，加载结果可通过诊断确认。 |
 | DLSS 超分辨率 | 设置 `LARP_DLSS_SR_REUSE=1` 可启用兼容的普通 DLSS SR 实例跨上下文复用。画质切档改变内部渲染分辨率时，默认重建 SR 实例，并在后续常规清理周期内按显存压力复查最多三次。 |
@@ -38,6 +38,7 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 | 渲染与调度 | 优化描述符读取等待、临时纹理信息缓存、PSO 编译队列扫描和帧计时。上传缓冲区优先利用剩余空间，光追加速结构的资源表改用哈希集合去重。 |
 | 城区驾驶与资源加载 | 默认启用精确复制等待。依赖明确时，图形队列只等待相关的复制任务。无法确定依赖时保留完整等待。 |
 | 队列同步 | 默认先轮询内存值，根据最近至少 32 次命中动态调整轮询上限（25–250 微秒），再进入休眠。轮询可能增加 CPU 占用。 |
+| 简体中文 | 启动器导航、设置与搜索、工具、内置成就、模组管理、故障提示和文件选择框均使用简体中文。 |
 | 性能诊断 | 图形启动器新增性能、神经渲染、DLSS 切档和 GPU 计时选项，支持导出诊断 ZIP。源码附带可生成 CSV 的 `tools/perf-v9.cjs`。首次安装默认关闭详细诊断和性能悬浮窗。 |
 
 实际表现取决于驱动、场景和显存压力。与上游 0.8.1 比较时，可以固定路线、画质和帧生成设置，同时观察基础帧率、P99 帧时间和长帧次数。
@@ -58,16 +59,16 @@ LARP_RESIDENCY_PRIORITY = "1" # 显存驻留优先级
 
 ## 性能诊断
 
-在启动器中打开 **Tools → Performance diagnostics**，按需要勾选项目，下一次启动游戏时生效。
+在启动器中打开 **工具 → 性能诊断**，按需要勾选项目，下一次启动游戏时生效。
 
 | 遇到的问题 | 建议开启 | 重点查看 |
 | --- | --- | --- |
-| 开车时偶发卡顿 | Game performance | 基础帧率、P95/P99 帧时间、长帧次数、资源上传和显存预算 |
-| DLSS 5 未按预期工作 | DLSS 5 neural rendering | 实际后端、调用次数、失败码和历史重置 |
-| 切换画质后掉帧 | DLSS quality changes | 切换前 30 帧和切换后 120 帧的数据，需要在游戏中实际切档 |
-| 需要定位 GPU 耗时 | Detailed GPU timing | 图形和计算队列计时。与 DLSS 5 诊断同时开启可记录神经渲染的 GPU 耗时 |
+| 开车时偶发卡顿 | 游戏性能 | 基础帧率、P95/P99 帧时间、长帧次数、资源上传和显存预算 |
+| DLSS 5 未按预期工作 | DLSS 5 神经渲染 | 实际后端、调用次数、失败码和历史重置 |
+| 切换画质后掉帧 | DLSS 画质切换 | 切换前 30 帧和切换后 120 帧的数据，需要在游戏中实际切档 |
+| 需要定位 GPU 耗时 | 详细 GPU 计时 | 图形和计算队列计时。与 DLSS 5 诊断同时开启可记录神经渲染的 GPU 耗时 |
 
-详细 GPU 计时可能影响帧率。复现问题后退出游戏，**在下次启动游戏前**点击 **Export diagnostics ZIP**，从 `logs` 目录取出压缩包。完成后可用 **Disable all** 关闭诊断，性能悬浮窗需单独设为 **Off**。
+详细 GPU 计时可能影响帧率。复现问题后退出游戏，**在下次启动游戏前**点击 **导出诊断 ZIP**，从 `logs` 目录取出压缩包。完成后可用 **全部关闭** 关闭诊断，性能悬浮窗需单独设为 **关**。
 
 <details>
 <summary>将日志导出为 CSV 并解读指标</summary>
@@ -135,14 +136,14 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 ### 获取源码
 
-在 PowerShell 中执行以下命令，检出与候选发布包对应的源码。已有 1.1.0-rc1 源码时，直接进入仓库根目录。
+在 PowerShell 中执行以下命令，检出与候选发布包对应的源码。已有 1.1.1-rc1 源码时，直接进入仓库根目录。
 
 ```powershell
-git clone --single-branch --branch v1.1.0-rc1 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.0-rc1
-Set-Location LMB-Minc-1.1.0-rc1
+git clone --single-branch --branch v1.1.1-rc1 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.1-rc1
+Set-Location LMB-Minc-1.1.1-rc1
 ```
 
-只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/1.1.0-rc1/`。制作完整便携包请继续以下步骤。
+只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/1.1.1-rc1/`。制作完整便携包请继续以下步骤。
 
 ### 准备运行库和模型
 
@@ -172,7 +173,7 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、`README.md`、特性说明和 SHA-256 校验文件位于 `target/dist/1.1.0-rc1/` 下本次构建的子目录。
+第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、`README.md`、特性说明和 SHA-256 校验文件位于 `target/dist/1.1.1-rc1/` 下本次构建的子目录。
 
 - `--no-upstream` 禁止自动下载上游发布包。
 - `--offline` 禁止下载运行库，并使用 Cargo 的 `--frozen` 模式。请提前准备工具链、依赖缓存和运行库。

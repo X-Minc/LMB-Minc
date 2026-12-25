@@ -1518,6 +1518,7 @@ impl AppState {
                     row.section == section
                         && self.visible(*i)
                         && (query.is_empty()
+                            || crate::zh::translate(row.title).contains(query)
                             || matches.iter().any(|hit| match (*hit, row.source) {
                                 (SearchHit::Setting(a), SearchHit::Setting(b)) => a.id == b.id,
                                 (SearchHit::RawBlock(a), SearchHit::RawBlock(b)) => a.key == b.key,
@@ -3996,7 +3997,7 @@ impl AppState {
                     } else if c == '/' {
                         self.search_focused = true;
                         self.focus = SETTINGS_SEARCH;
-                    } else if c.is_ascii_alphanumeric() {
+                    } else if c.is_alphanumeric() {
                         self.search_focused = true;
                         self.focus = SETTINGS_SEARCH;
                         self.settings_search.push(c);

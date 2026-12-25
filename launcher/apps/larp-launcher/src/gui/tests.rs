@@ -173,6 +173,50 @@ fn write_logs(root: &Path, name: &str, body: &str) -> Result<()> {
 }
 
 #[test]
+fn chinese_catalog_coverage() {
+    let mut missing = std::collections::BTreeSet::new();
+    for row in ROWS.iter() {
+        for text in [row.title.to_string(), row.help.into(), row.about.into()].into_iter().chain(row.choices().into_iter().map(|(_, title)| title)) {
+            if text.chars().any(char::is_alphabetic) && crate::zh::translate(&text) == text {
+                missing.insert(text);
+            }
+        }
+    }
+    missing.retain(|s| !matches!(s.as_str(), "Aces" | "CAS" | "DLSS" | "DLSS NGX" | "Dice" | "DittoSR" | "FP16" | "FP8" | "FSR" | "J" | "K" | "L" | "M" | "MVFG" | "NIS" | "PsychoV" | "Reflex" | "Reinhard" | "RenoDRT" | "RenoDX" | "Series S" | "Series X" | "Steam" | "Streamline (Skodar)" | "Vodka" | "Xbox" | "XeSS"));
+    assert!(missing.is_empty(), "Untranslated settings: {missing:?}");
+    let t = larp_ui::text::TextSystem::new();
+    assert!(t.missing_glyphs("简体中文图形启动器设置").is_empty());
+}
+
+#[test]
+fn chinese_settings_search_and_layout() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    for i in 0..9 {
+        click(&mut a, NAV + i)?;
+        frame(&mut a)?;
+        assert_ne!(crate::zh::translate(TABS[i as usize]), TABS[i as usize]);
+        if let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+            let img = a.software();
+            image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+                .context("Chinese preview")?.save(PathBuf::from(out).join(format!("cn-{i}.png")))?;
+        }
+    }
+    click(&mut a, LIGHT_PAGE)?;
+    frame(&mut a)?;
+    if let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+        let img = a.software();
+        image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+            .context("Lighting preview")?.save(PathBuf::from(out).join("cn-light.png"))?;
+    }
+    click(&mut a, NAV + 1)?;
+    frame(&mut a)?;
+    a.settings_search = "动态模糊".into();
+    assert!(!a.items().is_empty());
+    Ok(())
+}
+
+#[test]
 fn performance_preview_uses_complete_samples() -> Result<()> {
     let dir = tempfile::tempdir()?;
     write_logs(dir.path(), "play.log.err", "V9 perf fps=55.5 low1_fps=34 used_mib=500 budget_mib=1000 shared_mib=-1\nV9 perf fps=1")?;
