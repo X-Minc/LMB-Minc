@@ -3238,7 +3238,8 @@ impl Rows {
         let mut ids = [SettingId::Upscaler; MAX_ROWS];
         let mut len = 0;
         for s in &CATALOG {
-            let labelled = !wanted.is_empty() && s.label.to_lowercase().contains(&wanted);
+            let labelled = !wanted.is_empty() && (s.label.to_lowercase().contains(&wanted)
+                || crate::zh::label(s.label).to_lowercase().contains(&wanted));
             let renodx = s.id.game_key().is_some_and(|key| {
                 key.starts_with("hdr_") && matches!(wanted.as_str(), "renodx" | "lut" | "grade")
             });

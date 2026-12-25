@@ -1367,6 +1367,11 @@ fn raw_rows_templates_and_exports_round_trip_through_lmb_toml() {
     let mut mine = LmbDoc::default();
     apply_preset(&mut mine, &BUILTIN_PRESETS[2]);
     mine.set("graphics", "lod_scale", "1.5");
+    mine.set("display", "frame_rate", larp_settings_core::toml::LmbValue::Int(120));
+    mine.set("graphics", "adaptive_memory", "conservative");
+    mine.set("overrides", "LARP_MINC_RAYS", "40");
+    mine.set("overrides", "LARP_MINC_SDR", "-2");
+    let mine = larp_settings_core::presets::capture_picture(&mine, "Mine").settings;
     std::fs::create_dir_all(dir.join("presets")).unwrap();
     std::fs::write(dir.join("presets").join("mine.toml"), export_preset(&mine, "Mine")).unwrap();
     lmb_config::set_active_path(Some(cfg.clone()));
@@ -1426,6 +1431,12 @@ fn raw_rows_templates_and_exports_round_trip_through_lmb_toml() {
     host.persist_setting(SettingId::GraphicsPreset, FIRST_SAVED).unwrap();
     let doc = saved();
     assert_eq!(detect_active_preset(&doc, &all), "Mine");
+    assert_eq!(text(&doc, "meta", "launcher_preset").as_deref(), Some("Mine"));
+    assert!(doc.get("meta", "launcher_preset_settings").is_none());
+    assert_eq!(text(&doc, "display", "frame_rate").as_deref(), Some("120"));
+    assert_eq!(text(&doc, "graphics", "adaptive_memory").as_deref(), Some("conservative"));
+    assert_eq!(text(&doc, "overrides", "LARP_MINC_RAYS").as_deref(), Some("40"));
+    assert_eq!(text(&doc, "overrides", "LARP_MINC_SDR").as_deref(), Some("-2"));
     assert_eq!(text(&doc, "meta", "profile").as_deref(), Some("custom"));
     assert_eq!(host.current(SettingId::GraphicsPreset), Some(FIRST_SAVED));
     assert_eq!(host.apply_live_setting(SettingId::GraphicsPreset, FIRST_SAVED + 1, Takes::Now), Err(HostError::Rejected));
@@ -1436,6 +1447,7 @@ fn raw_rows_templates_and_exports_round_trip_through_lmb_toml() {
     let file = std::fs::read_to_string(dir.join("presets").join(exported.as_str())).unwrap();
     let imported = import_preset(&file).unwrap().preset;
     assert_eq!(imported.name, stem);
+    assert_eq!(text(&imported.settings, "minc_picture", "LARP_MINC_SDR").as_deref(), Some("-2"));
     assert_eq!(detect_active_preset(&doc, std::slice::from_ref(&imported)), stem);
 
     lmb_config::flush_lmb_writes_sync().unwrap();

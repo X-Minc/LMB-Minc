@@ -629,6 +629,12 @@ fn template_choice(all: &[Template], name: &str) -> u16 {
 }
 
 fn detect_template(all: &[Template], doc: &LmbDoc) -> u16 {
+    if let Some(name) = doc.get("meta", "launcher_preset").and_then(core::LmbValue::as_str)
+        && let Some(selected) = all.iter().find(|p| p.name == name)
+        && templates::detect_active_preset(doc, std::slice::from_ref(selected)) == name
+    {
+        return template_choice(all, name);
+    }
     template_choice(all, templates::detect_active_preset(doc, all))
 }
 
@@ -1255,7 +1261,12 @@ fn apply_pending_lmb_edit(doc: &mut LmbDocument, edit: Option<PendingLmbEdit>, m
             let mut canonical = doc.canonical_doc();
             if let Some(template) = &template {
                 templates::apply_preset(&mut canonical, template);
+                canonical.set("meta", "launcher_preset", template.name.as_str());
+            } else {
+                canonical.remove("meta", "launcher_preset");
             }
+            // The old fingerprint belongs to the previous selection. Re-detect from the actual values.
+            canonical.remove("meta", "launcher_preset_settings");
             canonical.set("meta", "profile", profile.as_str());
             *doc = LmbDocument::from_file_text(&canonical.to_toml());
         }
@@ -1482,7 +1493,8 @@ impl OverlayHost for OverlaySettings {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let name = format!("exported-{}", crate::achievements::format_local_stamp(now).as_str());
         let file = presets_dir(&path).join(format!("{name}.toml"));
-        lmb_config::write_atomic_bytes(&file, templates::export_preset(&doc, &name).as_bytes()).map_err(|e| {
+        let picture = templates::capture_picture(&doc, &name);
+        lmb_config::write_atomic_bytes(&file, templates::export_preset(&picture.settings, &name).as_bytes()).map_err(|e| {
             tracing::warn!(%e, file = %file.display(), "in-game overlay: preset not exported");
             HostError::Io
         })?;
