@@ -6,7 +6,7 @@
 
 LMB-Minc is a Windows compatibility layer for Xbox Series (GDK) games, based on [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1). This release focuses on asset streaming while driving in cities and reclaiming video memory after DLSS quality changes.
 
-[Quick start](#quick-start) · [Changes from LarpMoreBetter 0.8.1](#changes-from-larpmorebetter-081) · [Performance diagnostics](#performance-diagnostics) · [Build from source](#build-from-source)
+[Quick start](#quick-start) · [Migrating saves and mods](#migrating-saves-and-mods) · [Changes from LarpMoreBetter 0.8.1](#changes-from-larpmorebetter-081) · [Performance diagnostics](#performance-diagnostics) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -17,6 +17,26 @@ LMB-Minc is a Windows compatibility layer for Xbox Series (GDK) games, based on 
 To verify the download, run `Get-FileHash .\LMB-Minc-1.0.0-Win64.zip -Algorithm SHA256` in PowerShell and compare the result with `LMB-Minc-1.0.0-Win64.zip.sha256` on the release page.
 
 Before upgrading, back up `lmb.toml`. If you are migrating from LarpMoreBetter 0.8.1, try the new defaults first and transfer your settings one at a time. The launcher displays `0.8.1` as the upstream engine compatibility version.
+
+## Migrating saves and mods
+
+Close the game and the previous launcher. Back up the original saves and mods, then select the same game in LMB-Minc. Keep the old installation until you have verified your progress and mods.
+
+### Import saves
+
+1. Open **Tools → Save manager**. If you already have saves in LMB-Minc, click **Back up now**.
+2. Under **Found save folders**, click **Import** next to the correct source. If it is missing, choose **Import from folder** and select the old game's `saves` folder. For a compatible LMB installation, look under `data/<TitleID>/saves/`, where `<TitleID>` is the game's eight-digit hexadecimal ID.
+3. Start the game and load a familiar save to check your progress. If the save used mods, install its required dependencies before loading it. Avoid saving over the original slot until you have verified the result.
+
+If the old launcher stores saves in a different format, copying or renaming the folder may not make them compatible. Use its export feature if available. To undo an import, open **Save manager → Backups** and restore your previous backup.
+
+### Import mods
+
+1. Close the game. In **Mods**, click **+ Add Mod** or drag a supported mod archive, folder or file into the launcher. Use the original mod ZIP when available to preserve the directory structure.
+2. Install any required dependencies. For mods that require VISE, use the complete VISE Runner Bundle ZIP. Check that the mod is enabled in the list.
+3. Add one mod at a time and restart the game to test it. If a mod causes a problem, disable it before trying the next one.
+
+Use only trusted plugins. Do not copy the entire old launcher or overwrite the new installation's `bin` folder. Mod compatibility depends on the game and loader versions.
 
 ## Changes from LarpMoreBetter 0.8.1
 
