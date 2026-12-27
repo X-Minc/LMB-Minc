@@ -227,6 +227,9 @@ pub fn overlay_with_achievements(
     v: &View,
     achievements: Option<&AchievementsSnapshot>,
 ) {
+    if larp_core::i18n::language() == "zh-CN" && p.text_system_has_chinese() {
+        p.translate = crate::zh::translate;
+    }
     p.set_screen_origin();
     let fw = p.full_w();
     let boot = v.prewarm.filter(|w| w.look == PrewarmLook::Boot && w.level > VISIBLE);
@@ -434,7 +437,7 @@ fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
     let heading = match &search {
         Some(line) => line.as_str(),
         None if v.tab == Tab::Achievements => "Achievements",
-        None => "Graphics",
+        None => v.tab.label(),
     };
     p.text(heading, x, 88.0, ty::TITLE_L, vd::TEXT_PRIMARY, false);
     let rate_left = rate_badge(p, v, right, 114.0);
@@ -726,7 +729,12 @@ fn rows(p: &mut Painter, v: &View, x: f32, right: f32, scroll: f32) {
                 p.hit(n, Part::Toggle, arrow_target(track, row));
             }
             Control::Choice => {
+                let translate = p.translate;
+                if id == SettingId::GraphicsPreset && v.settings.get(id) >= value::PRESET_FIRST_SAVED {
+                    p.translate = |s| std::borrow::Cow::Borrowed(s);
+                }
                 let (left, right_arrow) = stepper(p, right, cy, value_label(v, id), value_color);
+                p.translate = translate;
                 p.hit(n, Part::StepLeft, arrow_target(left, row));
                 p.hit(n, Part::StepRight, arrow_target(right_arrow, row));
             }
@@ -880,13 +888,14 @@ fn conflict_card(p: &mut Painter, v: &View, r: Rect) {
         vd::TEXT_PRIMARY,
         false,
     );
-    p.text(
+    let reason_x = why_x + ww + 8.0;
+    p.wrap(
         status.reason(),
-        why_x + ww + 8.0,
-        r.y + 72.0,
+        reason_x,
+        r.y + 68.0,
+        r.right() - reason_x - 12.0,
         ty::CAPTION,
         vd::TEXT_SECONDARY,
-        false,
     );
     if v.truth.first_fix().is_none() {
         return;
@@ -2952,6 +2961,11 @@ mod tests {
 
     #[test]
     fn every_blurb_is_plain_and_fits_its_card_in_the_narrowest_box() {
+        check_blurbs(false);
+        check_blurbs(true);
+    }
+
+    fn check_blurbs(chinese: bool) {
         use crate::settings::SettingId;
         use larp_ui::primitives::{FramePacket, OutputSpec};
         use larp_ui::text::TextSystem;
@@ -2959,6 +2973,12 @@ mod tests {
         let mut text = TextSystem::new();
         packet.reset(OutputSpec::new(1920, 1080, 1), 1);
         let mut p = Painter::new(&mut packet, &mut text);
+        if chinese {
+            p.translate = crate::zh::translate;
+            for id in SettingId::ALL {
+                assert_ne!(crate::zh::label(id.spec().label), id.spec().label, "{id:?}");
+            }
+        }
         let inner = SHEET_MIN_W - 2.0 * PAD + 24.0 - 32.0;
         let mut wide = Vec::new();
         let settings = Settings::defaults();
@@ -2972,6 +2992,9 @@ mod tests {
             for line in lines {
                 assert!(!line.is_empty(), "{id:?}");
                 assert!(!line.contains("LARP_"), "{id:?}: {line}");
+                if chinese {
+                    assert_ne!(crate::zh::label(line), *line, "{id:?}");
+                }
                 let w = p.measure(line, ty::CAPTION, false);
                 if w > inner {
                     wide.push(format!("{id:?}: {line} ({w:.0})"));

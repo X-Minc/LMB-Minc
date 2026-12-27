@@ -41,6 +41,8 @@ mod launching;
 mod legacy_cache;
 mod mods_view;
 mod paint;
+mod pictures;
+use pictures::*;
 mod rows;
 pub mod smoke;
 #[cfg(test)]
@@ -176,6 +178,38 @@ const PAGEFILE_SETTINGS: u32 = 2057;
 const MFG_INSTALL: u32 = 2058;
 const MFG_REMOVE: u32 = 2059;
 const HEALTH_ROW: u32 = 2060;
+const LIGHT_PAGE: u32 = 2070;
+const LIGHT_FIRST: u32 = 2071;
+const LIGHT_LAST: u32 = 2078;
+const LIGHT_RESET: u32 = 2079;
+const NR_FIRST: u32 = 2085;
+const NR_LAST: u32 = 2087;
+const BEER_RESTORE: u32 = 2083;
+const LIGHT_HELP: u32 = 2084;
+const LIGHT_KEYS: [&str; 4] = presets::LIGHT_KEYS;
+const NR_LOOKS: [(&str, [u32; 4]); 3] = [
+    ("Original", [100, 50, 50, 50]),
+    ("Natural", [70, 40, 30, 40]),
+    ("Enhanced", [100, 65, 60, 55]),
+];
+
+fn light_value(cfg: &LmbConfig, i: usize) -> i32 {
+    let value = cfg.overrides.get(LIGHT_KEYS[i]).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+    if i < 2 { value.clamp(0, 100) } else { value.clamp(-8, 8) }
+}
+
+fn adjust_light(cfg: &mut LmbConfig, id: u32) {
+    let i = ((id - LIGHT_FIRST) / 2) as usize;
+    let (step, min, max) = if i < 2 { (10, 0, 100) } else { (1, -8, 8) };
+    let delta = if (id - LIGHT_FIRST) % 2 == 0 { -step } else { step };
+    let v = (light_value(cfg, i) + delta).clamp(min, max);
+    if v == 0 {
+        cfg.overrides.remove(LIGHT_KEYS[i]);
+    } else {
+        cfg.overrides.insert(LIGHT_KEYS[i].into(), v.to_string());
+    }
+}
+
 const DIAG_PAGE: u32 = 2061;
 const DIAG_FIRST: u32 = 2062;
 const DIAG_LAST: u32 = 2065;
@@ -185,6 +219,27 @@ const DIAG_EXPORT: u32 = 2068;
 
 fn diagnostic_flags(cfg: &LmbConfig) -> [bool; 4] {
     frontier::DIAGNOSTIC_KEYS.map(|key| cfg.overrides.get(key).is_some_and(|v| v == "1"))
+}
+
+// Read only the end of the log, even after long sessions. Ignore incomplete writes.
+fn latest_performance(root: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(core::inside(root, Path::new("logs/play.log.err")).ok()?).ok()?;
+    let offset = file.metadata().ok()?.len().saturating_sub(65536);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::new();
+    file.take(65536).read_to_end(&mut buf).ok()?;
+    let log = String::from_utf8_lossy(&buf);
+    let (complete, _) = log.rsplit_once('\n')?;
+    let (_, fields) = complete.rsplit_once("V9 perf ")?;
+    let line = fields.lines().next()?;
+    let metric = |name: &str| {
+        line.split_whitespace().find_map(|s| s.strip_prefix(name))
+            .filter(|s| s.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0))
+            .unwrap_or("--")
+    };
+    Some(format!("Last sample    FPS {}    1% low {}    VRAM {} / {} MiB    Shared {} MiB",
+        metric("fps="), metric("low1_fps="), metric("used_mib="), metric("budget_mib="), metric("shared_mib=")))
 }
 
 fn export_diagnostics(root: &Path) -> Result<PathBuf> {
@@ -240,6 +295,8 @@ pub(crate) enum Page {
     Shader,
     Saves,
     Snapshots,
+    Pictures,
+    Lighting,
     Diagnostics,
     Overlay,
     Experimental,
@@ -251,7 +308,8 @@ impl Page {
     fn tab(self) -> Option<usize> {
         match self {
             Self::Achievements => Self::Home.tab(),
-            Self::Shader | Self::Saves | Self::Snapshots | Self::Diagnostics => Self::Tools.tab(),
+            Self::Pictures => Self::Graphics.tab(),
+            Self::Shader | Self::Saves | Self::Snapshots | Self::Lighting | Self::Diagnostics => Self::Tools.tab(),
             page => PAGES.iter().position(|candidate| *candidate == page),
         }
     }
@@ -409,6 +467,7 @@ pub struct AppState {
     preset_open: bool,
     open_choice: Option<usize>,
     preset_notice: Option<String>,
+    pictures: PictureManager,
     game_running: bool,
     next_game_probe: Instant,
     saved: LmbConfig,
@@ -433,6 +492,7 @@ pub struct AppState {
     rollback: Option<updater::RollbackInfo>,
     http: Http,
     page: Page,
+    last_sample: Option<(Instant, Option<String>)>,
     focus: u32,
     down: Option<(u32, Part)>,
     hover: Option<u32>,
@@ -639,6 +699,7 @@ impl AppState {
             preset_open: false,
             open_choice: None,
             preset_notice: None,
+            pictures: PictureManager::default(),
             game_running: false,
             next_game_probe: Instant::now(),
             saved: LmbConfig::default(),
@@ -662,6 +723,7 @@ impl AppState {
             rollback,
             http,
             page: Page::Home,
+            last_sample: None,
             focus: PLAY,
             down: None,
             hover: None,
@@ -1462,6 +1524,7 @@ impl AppState {
                     row.section == section
                         && self.visible(*i)
                         && (query.is_empty()
+                            || crate::zh::translate(row.title).contains(query)
                             || matches.iter().any(|hit| match (*hit, row.source) {
                                 (SearchHit::Setting(a), SearchHit::Setting(b)) => a.id == b.id,
                                 (SearchHit::RawBlock(a), SearchHit::RawBlock(b)) => a.key == b.key,
@@ -1663,6 +1726,7 @@ impl AppState {
         self.reset_focus();
         self.cleanup.disarm();
         self.page = page;
+        self.pictures = PictureManager::default();
         self.typing = None;
         self.settings_search.clear();
         self.preset_open = false;
@@ -1714,6 +1778,8 @@ impl AppState {
             Page::Saves => SAVE_BACKUP,
             Page::Launching => CANCEL,
             Page::Crash => CRASH,
+            Page::Pictures => PIC_NEW,
+            Page::Lighting => LIGHT_FIRST,
             Page::Diagnostics => DIAG_FIRST,
             Page::Snapshots => BACK,
         };
@@ -2414,15 +2480,17 @@ impl AppState {
         if self.preset_notice.is_some() {
             self.log(&message);
         }
-        self.presets.push(imported.preset);
+        self.presets = preset_library::discover(&self.root);
+        if let Some(index) = self.selected() {
+            self.pictures.page = index.saturating_sub(BUILTIN_PRESETS.len()) / PIC_ROWS;
+        }
         self.toast(message, self.undo.clone());
         Ok(())
     }
     pub fn export_preset_file(&mut self, path: PathBuf) -> Result<()> {
-        let toml_text = larp_settings::preset_io::export_preset_document(
-            &self.settings,
-            preset_library::display_name(self.active_preset()),
-        );
+        let name = preset_library::display_name(self.active_preset());
+        let picture = presets::capture_picture(&self.settings, name);
+        let toml_text = presets::export_preset(&picture.settings, name);
         core::atomic(&path, toml_text.as_bytes()).context("Cannot write preset file")?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         self.toast(format!("Exported preset · {name}"), None);
@@ -2723,6 +2791,11 @@ impl AppState {
         }
         match id {
             NAV..=28 => self.goto(PAGES[(id - NAV) as usize]),
+            PIC_OPEN => {
+                self.presets = preset_library::discover(&root);
+                self.goto(Pictures);
+            }
+            PIC_NEW..=PIC_END if self.page == Pictures => self.picture_action(id)?,
             HOME_ACHIEVEMENTS_PILL | TOOLS_ACHIEVEMENTS => self.goto(Achievements),
             ACH_FILTER_BASE..=2012 => {
                 let idx = (id - ACH_FILTER_BASE) as usize;
@@ -3124,7 +3197,8 @@ impl AppState {
             BACK if self.page == Setup(1) && !self.cfg.meta.setup_done => return Ok(Action::Quit),
             BACK => self.goto(match self.page {
                 Setup(n) if n > 1 => Setup(n - 1),
-                Shader | Saves | Snapshots | Overlay | Diagnostics => Tools,
+                Pictures => Graphics,
+                Shader | Saves | Snapshots | Overlay | Lighting | Diagnostics => Tools,
                 _ => Home,
             }),
             PLAY | DONE => {
@@ -3406,6 +3480,29 @@ impl AppState {
                 })?;
             }
             DIAG_PAGE => self.goto(Diagnostics),
+            LIGHT_PAGE => self.goto(Lighting),
+            LIGHT_FIRST..=LIGHT_LAST | LIGHT_RESET | NR_FIRST..=NR_LAST | BEER_RESTORE => {
+                self.save_now("Lighting and rendering", |cfg| {
+                    match id {
+                        LIGHT_RESET => for key in LIGHT_KEYS { cfg.overrides.remove(key); },
+                        BEER_RESTORE => beer_rr::restore(cfg),
+                        NR_FIRST..=NR_LAST => {
+                            let g = &mut cfg.graphics;
+                            [g.dlss_nr_intensity, g.dlss_nr_structure, g.dlss_nr_tone, g.dlss_nr_skin] =
+                                NR_LOOKS[(id - NR_FIRST) as usize].1;
+                        }
+                        _ => adjust_light(cfg, id),
+                    }
+                    Ok(())
+                })?;
+            }
+            LIGHT_HELP => {
+                use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+                // SAFETY: the title and text are static UTF-16 strings.
+                unsafe {
+                    let _ = MessageBoxW(None, w!("高光压缩可减弱灯光亮度。细光线抑制可减淡放射状亮线，也可能削弱细小亮纹。建议从 20% 开始。\n曝光按 SDR 和 HDR 分开调整，每档 0.25 EV。重置只清除这四项。\nDLSS 5 预设依次为原始、自然、增强，仅调整参数。恢复按钮可撤销最近一次开启 Beer RR 时的五项设置。\n修改后重新启动游戏。"), w!("光照与渲染"), MB_OK);
+                }
+            }
             DIAG_FIRST..=DIAG_LAST | DIAG_ALL | DIAG_NONE => {
                 self.save_now("Performance diagnostics", |cfg| {
                     let mut flags = diagnostic_flags(cfg);
@@ -3894,6 +3991,12 @@ impl AppState {
                 return Ok(Action::None);
             }
             Input::Char(c) => {
+                if self.page == Page::Pictures && self.pictures.entering_name() {
+                    if !c.is_control() && self.pictures.name.chars().count() < 80 {
+                        self.pictures.name.push(c);
+                    }
+                    return Ok(Action::None);
+                }
                 if c == '/' && self.typing.is_none() && !self.search_focused {
                     return self.input(Input::Search);
                 }
@@ -3916,7 +4019,7 @@ impl AppState {
                     } else if c == '/' {
                         self.search_focused = true;
                         self.focus = SETTINGS_SEARCH;
-                    } else if c.is_ascii_alphanumeric() {
+                    } else if c.is_alphanumeric() {
                         self.search_focused = true;
                         self.focus = SETTINGS_SEARCH;
                         self.settings_search.push(c);
@@ -3968,6 +4071,15 @@ impl AppState {
             },
             Input::Key(k) => k,
         };
+        if self.page == Page::Pictures && self.pictures.pending.is_some() {
+            match key {
+                8 => { self.pictures.name.pop(); }
+                27 => self.picture_action(PIC_CANCEL)?,
+                13 => self.picture_action(PIC_CONFIRM)?,
+                _ => {}
+            }
+            return Ok(Action::None);
+        }
         if let Some((_, s)) = &mut self.typing {
             match key {
                 8 => {

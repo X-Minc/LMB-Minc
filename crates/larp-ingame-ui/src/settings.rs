@@ -513,7 +513,6 @@ impl SettingId {
             Self::HudScale => Some("hud_scale"),
             Self::VramLimit => Some("vram_limit"),
             Self::NvapiCvv => Some("nvapi_cvv"),
-            Self::Language => Some("language"),
             Self::HdrExposure => Some("hdr_exposure"),
             Self::HdrHighlights => Some("hdr_highlights"),
             Self::HdrShadows => Some("hdr_shadows"),
@@ -986,14 +985,17 @@ pub const CATALOG: [SettingSpec; SETTING_COUNT] = [
         "Changes the size of the radar at the bottom left.",
         "100% keeps its original size."
     ),
-    game_row!(
-        Language,
-        OverlayHud,
-        Choice,
-        "Language",
-        "Sets the language for the menu and performance HUD.",
-        "Default follows the system language."
-    ),
+    SettingSpec {
+        id: SettingId::Language,
+        label: "Language",
+        home: Tab::OverlayHud,
+        advanced: false,
+        when: When::Now,
+        control: Control::Choice,
+        options: &["Follow system", "English", "简体中文"],
+        default: 0,
+        blurb: ["Sets the language for the menu and performance HUD.", "Default follows the system language."],
+    },
     SettingSpec {
         id: SettingId::PerfHud,
         label: "Performance Overlay",
@@ -3238,7 +3240,8 @@ impl Rows {
         let mut ids = [SettingId::Upscaler; MAX_ROWS];
         let mut len = 0;
         for s in &CATALOG {
-            let labelled = !wanted.is_empty() && s.label.to_lowercase().contains(&wanted);
+            let labelled = !wanted.is_empty() && (s.label.to_lowercase().contains(&wanted)
+                || crate::zh::label(s.label).to_lowercase().contains(&wanted));
             let renodx = s.id.game_key().is_some_and(|key| {
                 key.starts_with("hdr_") && matches!(wanted.as_str(), "renodx" | "lut" | "grade")
             });

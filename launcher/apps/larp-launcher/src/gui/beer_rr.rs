@@ -22,7 +22,32 @@ pub(crate) fn note(rt_quality: &str) -> String {
     )
 }
 
+const BACKUP: &str = "minc_beer_backup";
+const KEYS: [&str; 5] = ["upscaler", "ray_reconstruction", "rt_ultra", "rr_rt_blend", "rr_raw"];
+
+pub(crate) fn can_restore(cfg: &LmbConfig) -> bool {
+    use larp_settings::lmb_config::TomlValue;
+    cfg.extra_sections.get(BACKUP).is_some_and(|map| KEYS.iter().all(|&k| matches!(map.get(k), Some(TomlValue::Str(_)))))
+}
+
+pub(crate) fn restore(cfg: &mut LmbConfig) {
+    use larp_settings::lmb_config::TomlValue;
+    if can_restore(cfg) {
+        let saved = cfg.extra_sections.remove(BACKUP).unwrap();
+        for key in KEYS {
+            if let TomlValue::Str(v) = &saved[key] {
+                ROWS[rows::index(key)].set(cfg, v);
+            }
+        }
+    }
+}
+
 pub(crate) fn enable(cfg: &mut LmbConfig) -> String {
+    if !is_on(&cfg.document()) {
+        let doc = cfg.document();
+        let saved = KEYS.map(|key| (key.to_string(), larp_settings::lmb_config::TomlValue::Str(value(&doc, key))));
+        cfg.extra_sections.insert(BACKUP.into(), saved.into_iter().collect());
+    }
     let rt_quality = match value(&cfg.document(), "rt_ultra").as_str() {
         "off" => "crisp".to_owned(),
         kept => kept.to_owned(),

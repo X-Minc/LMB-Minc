@@ -82,6 +82,7 @@ pub(crate) struct Staging {
     arenas: Vec<Option<Arena>>,
     /// The arena pieces are cut from now.
     current: Option<usize>,
+    tails: std::collections::BTreeSet<(u64, usize)>,
     /// The name its arenas are given on the host.
     name: &'static str,
     /// Told of every upload buffer made: whether an arena, and its bytes.
@@ -94,10 +95,17 @@ pub(crate) struct Staging {
 unsafe impl Send for Staging {}
 
 impl Staging {
+    fn select(&mut self, i: usize) {
+        if let Some(old) = self.current.replace(i) {
+            self.tails.insert((ARENA - self.arenas[old].as_ref().unwrap().used, old));
+        }
+        self.tails.remove(&(ARENA - self.arenas[i].as_ref().unwrap().used, i));
+    }
+
     /// No arenas yet. `name`: what its arenas are called on the host;
     /// `made`: told of each upload buffer made (whether an arena, bytes).
     pub(crate) const fn new(name: &'static str, made: fn(bool, u64)) -> Staging {
-        Staging { arenas: Vec::new(), current: None, name, made }
+        Staging { arenas: Vec::new(), current: None, tails: std::collections::BTreeSet::new(), name, made }
     }
 
     /// Upload memory for `len` bytes: from an arena, or a buffer of its own
@@ -113,10 +121,8 @@ impl Staging {
         let piece = len.max(1).next_multiple_of(16);
         if !self.has_room(piece) {
             // Append to previously skipped tails without rewinding any in-flight arena.
-            if let Some(i) = self.arenas.iter().position(|slot| {
-                slot.as_ref().is_some_and(|a| a.used + piece <= ARENA)
-            }) {
-                self.current = Some(i);
+            if let Some(&(_, i)) = self.tails.range((piece, 0)..).next() {
+                self.select(i);
                 return Ok(self.cut_current(piece));
             }
             let finished = crate::host::finished();
@@ -127,8 +133,8 @@ impl Staging {
             let Some(i) = free else {
                 return Err(want(false));
             };
+            self.select(i);
             self.arenas[i].as_mut().unwrap().used = 0;
-            self.current = Some(i);
         }
         Ok(self.cut_current(piece))
     }
@@ -160,7 +166,9 @@ impl Staging {
         }
         let piece = len.max(1).next_multiple_of(16);
         if !self.has_room(piece) {
-            self.current = Some(i);
+            self.select(i);
+        } else {
+            self.tails.insert((ARENA, i));
         }
         Ok(self.cut_current(piece))
     }
@@ -219,6 +227,7 @@ impl Staging {
         let mut released = Vec::new();
         for (i, slot) in self.arenas.iter_mut().enumerate() {
             if Some(i) != self.current && slot.as_mut().is_some_and(|a| a.usage.expired(finished, now)) {
+                self.tails.remove(&(ARENA - slot.as_ref().unwrap().used, i));
                 released.push(slot.take().unwrap().buffer);
             }
         }

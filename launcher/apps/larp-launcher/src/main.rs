@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod gui;
+mod zh;
 #[cfg(windows)]
 mod window;
 use anyhow::{Context, Result, bail, ensure};
@@ -404,10 +405,10 @@ fn main() -> ExitCode {
             if env::args_os().nth(1).is_none_or(|s| s == "--play") {
                 let message = if env::args_os().nth(1).is_some() || e.is::<GameStart>() {
                     format!(
-                        "Could not start the game.\n\n{e:#}\n\nSee logs/play.log.err for details."
+                        "游戏启动失败。\n\n{e:#}\n\n详情请查看 logs/play.log.err。"
                     )
                 } else {
-                    format!("Could not open LMB Launcher.\n\n{e:#}")
+                    format!("无法打开 LMB 启动器。\n\n{e:#}")
                 };
                 if let Ok(path) = env::current_exe()
                     && let Some(root) = path.parent()
@@ -424,7 +425,7 @@ fn main() -> ExitCode {
                         let _ = MessageBoxW(
                             None,
                             &HSTRING::from(message),
-                            w!("LMB Launcher"),
+                            w!("LMB 启动器"),
                             MB_OK | MB_ICONERROR,
                         );
                     }

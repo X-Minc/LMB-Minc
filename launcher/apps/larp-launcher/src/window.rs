@@ -516,7 +516,7 @@ impl Surface {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class,
-                w!("LMB Launcher"),
+                w!("LMB 启动器"),
                 WS_OVERLAPPEDWINDOW,
                 area.left + (area.right - area.left - width) / 2,
                 area.top + (area.bottom - area.top - height) / 2,
@@ -827,21 +827,21 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
         match effect? {
             Action::None => {}
             Action::Pick => {
-                if let Some(dir) = folder(hwnd, w!("Select game folder"))
+                if let Some(dir) = folder(hwnd, w!("选择游戏目录"))
                     .context("Could not open folder picker")?
                 {
                     a.choose(dir)?;
                 }
             }
             Action::PickCache => {
-                if let Some(dir) = folder(hwnd, w!("Select shader cache folder"))
+                if let Some(dir) = folder(hwnd, w!("选择着色器缓存目录"))
                     .context("Could not open folder picker")?
                 {
                     a.choose_cache_dir(dir)?;
                 }
             }
             Action::PickSave => {
-                if let Some(dir) = folder(hwnd, w!("Select a folder with saves"))
+                if let Some(dir) = folder(hwnd, w!("选择存档所在的文件夹"))
                     .context("Could not open folder picker")?
                 {
                     a.import_saves_from(dir)?;
@@ -850,19 +850,19 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             Action::PickModFiles => {
                 let filters = [
                     COMDLG_FILTERSPEC {
-                        pszName: w!("Supported Mods"),
+                        pszName: w!("支持的模组"),
                         pszSpec: w!(
                             "*.zip;*.luau;*.lua;*.asi;*.dll;*.addon64;*.addon;*.ini;*.zdr;*.ztd;*.zft;*.zcd;*.zdd;*.zbn;*.zmap;*.ztyp;*.zmt;*.mrf;*.meta;*.ymt;*.pso"
                         ),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("All Files"),
+                        pszName: w!("所有文件"),
                         pszSpec: w!("*.*"),
                     },
                 ];
                 let files = pick_files(
                     hwnd,
-                    w!("Select mod files or .zip archives"),
+                    w!("选择模组文件或 ZIP 压缩包"),
                     true,
                     &filters,
                 )
@@ -873,10 +873,10 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             }
             Action::PickViseZip => {
                 let filters = [COMDLG_FILTERSPEC {
-                    pszName: w!("VISE Runner Bundle (.zip)"),
+                    pszName: w!("VISE 运行包 (.zip)"),
                     pszSpec: w!("*.zip"),
                 }];
-                let files = pick_files(hwnd, w!("Select VISE Runner Bundle .zip"), false, &filters)
+                let files = pick_files(hwnd, w!("选择 VISE 运行包 .zip"), false, &filters)
                     .context("Could not open VISE archive picker")?;
                 if let Some(zip_path) = files.into_iter().next() {
                     a.install_vise_zip(zip_path)?;
@@ -885,19 +885,19 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             Action::PickMfgUnlocker => {
                 let filters = [
                     COMDLG_FILTERSPEC {
-                        pszName: w!("MFG Unlocker (*.dll;*.zip)"),
+                        pszName: w!("多帧生成解锁器 (*.dll;*.zip)"),
                         pszSpec: w!("*.dll;*.zip"),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("DLL files (*.dll)"),
+                        pszName: w!("动态链接库 (*.dll)"),
                         pszSpec: w!("*.dll"),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("ZIP archives (*.zip)"),
+                        pszName: w!("ZIP 压缩包 (*.zip)"),
                         pszSpec: w!("*.zip"),
                     },
                 ];
-                let files = pick_files(hwnd, w!("Select MFG Unlocker DLL or ZIP"), false, &filters)
+                let files = pick_files(hwnd, w!("选择多帧生成解锁器 DLL 或 ZIP"), false, &filters)
                     .context("Could not open the MFG Unlocker file picker")?;
                 if let Some(path) = files.into_iter().next() {
                     a.install_mfg_unlocker_file(path)?;
@@ -906,15 +906,15 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             Action::PickPresetImport => {
                 let filters = [
                     COMDLG_FILTERSPEC {
-                        pszName: w!("LMB Presets (.toml)"),
+                        pszName: w!("LMB 预设 (.toml)"),
                         pszSpec: w!("*.toml"),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("All Files"),
+                        pszName: w!("所有文件"),
                         pszSpec: w!("*.*"),
                     },
                 ];
-                let files = pick_files(hwnd, w!("Import preset (.toml)"), false, &filters)
+                let files = pick_files(hwnd, w!("导入预设 (.toml)"), false, &filters)
                     .context("Could not open preset picker")?;
                 if let Some(preset_path) = files.into_iter().next() {
                     a.import_preset_file(preset_path)?;

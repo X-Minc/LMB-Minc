@@ -90,6 +90,7 @@ pub struct Painter<'a> {
     packet: &'a mut FramePacket,
     text: &'a mut TextSystem,
     pub s: f32,
+    pub translate: fn(&str) -> std::borrow::Cow<'_, str>,
     origin: [f32; 2],
     full: [f32; 2],
     clip_stack: [u32; MAX_CLIP_DEPTH + 1],
@@ -113,6 +114,7 @@ impl<'a> Painter<'a> {
         let s = ui_scale(w, h).max(1e-3);
         Self {
             packet,
+            translate: |s| std::borrow::Cow::Borrowed(s),
             text,
             s,
             origin: [0.0; 2],
@@ -322,9 +324,13 @@ impl<'a> Painter<'a> {
         (token.size * self.s).round().max(1.0)
     }
 
+    pub fn text_system_has_chinese(&self) -> bool {
+        self.text.has_glyph(crate::text::Weight::Regular, '中')
+    }
+
     pub fn measure(&mut self, s: &str, token: TypeToken, tabular: bool) -> f32 {
         let px = self.text_px(token);
-        self.text.measure(s, weight(token), px, tabular) / self.s
+        self.text.measure(&(self.translate)(s), weight(token), px, tabular) / self.s
     }
 
     pub fn text(
@@ -344,7 +350,7 @@ impl<'a> Painter<'a> {
         let mut error = None;
         let width = self
             .text
-            .layout(s, weight(token), px, tabular, ox, oy, |g| {
+            .layout(&(self.translate)(s), weight(token), px, tabular, ox, oy, |g| {
                 let w = (g.uv[2] - g.uv[0]) as f32;
                 let h = (g.uv[3] - g.uv[1]) as f32;
                 let mut quad = q(
@@ -391,6 +397,33 @@ impl<'a> Painter<'a> {
         token: TypeToken,
         mut line: impl FnMut(&mut Self, &str, usize),
     ) -> usize {
+        let localized = (self.translate)(s);
+        let s = localized.as_ref();
+        if s.chars().any(|c| c as u32 >= 0x2e80) {
+            let mut start = 0;
+            let mut width = 0.;
+            let mut count = 0;
+            let px = self.text_px(token);
+            for (i, c) in s.char_indices() {
+                let advance = self.text.glyph(weight(token), px, c).advance / self.s;
+                if c == '\n' || (i > start && width + advance > max_w) {
+                    line(self, s[start..i].trim_end(), count);
+                    count += 1;
+                    start = i;
+                    width = 0.;
+                    if c.is_whitespace() {
+                        start += c.len_utf8();
+                        continue;
+                    }
+                }
+                width += advance;
+            }
+            if start < s.len() {
+                line(self, &s[start..], count);
+                count += 1;
+            }
+            return count;
+        }
         let mut start = 0usize;
         let mut end = 0usize;
         let mut n = 0usize;

@@ -285,6 +285,7 @@ registry! {
         DsTouchpadMap, "controls", "ds_touchpad_map", "DualSense touchpad map", Live, UserPersonal, Kind::Bool, "on", Engine("LARP_DS_TOUCHPAD_MAP");
     }
     OverlayHud / Standard / Both {
+        Language, "ui", "language", "Language", Live, UserPersonal, choices!("auto", "en", "zh-CN"), "auto", Engine("LARP_LANGUAGE");
         PerfOverlay, "ui", "perf_overlay", "Performance HUD", Live, UserPersonal, choices!("off", "mini", "medium"), "mini", Engine("LARP_PERF_OVERLAY");
         PerfOverlayStyle, "ui", "perf_overlay_style", "FPS monitor style", Live, UserPersonal, choices!("modern", "classic"), "modern", Engine("LARP_PERF_OVERLAY_STYLE");
         PanelCorner, "ui", "panel_corner", "HUD corner", Live, UserPersonal, choices!("top-left", "top-center", "top-right", "bottom-left", "bottom-right"), "top-right", Engine("LARP_PANEL_CORNER");

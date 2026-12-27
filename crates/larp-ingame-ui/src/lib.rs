@@ -4,6 +4,7 @@ pub mod achievements;
 pub mod anim;
 pub mod bundle;
 mod canon;
+mod zh;
 pub mod host;
 pub mod input;
 pub mod line;

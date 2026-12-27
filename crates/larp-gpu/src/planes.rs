@@ -120,7 +120,27 @@ float4 texel(Corner c) : SV_Target {
         col.a = alpha;
         return col;
     }
-    if (exposure_mul != 1.0) {
+    // Display-referred highlight shoulder and narrow ridge suppression.
+    float glow = float((flags >> 8) & 255u) * 0.01;
+    float rays = float((flags >> 16) & 255u) * 0.01;
+    float peak = max(col.r, max(col.g, col.b));
+    float threshold = (flags & 1u) ? 0.48 : 0.65;
+    [branch] if (rays > 0 && peak > threshold) {
+        uint w, h;
+        plane.GetDimensions(w, h);
+        float ridge = 0;
+        const float2 axes[4] = {float2(1,0),float2(0,1),float2(1,1),float2(1,-1)};
+        [unroll] for (int j = 0; j < 4; ++j) {
+            float2 d = axes[j] * 2.0 / float2(w,h);
+            float3 a = plane.SampleLevel(stretch, saturate(uv-d), 0).rgb;
+            float3 b = plane.SampleLevel(stretch, saturate(uv+d), 0).rgb;
+            float3 side = max(a,b);
+            ridge = max(ridge, peak - max(side.r,max(side.g,side.b)));
+        }
+        col.rgb *= 1 - rays * smoothstep(threshold, threshold + 0.12, peak) * ridge / peak;
+    }
+    col.rgb *= 1 - glow * 0.38 * smoothstep(threshold, 1.0, peak);
+        if (exposure_mul != 1.0) {
         if ((flags & 1u) != 0u) {
             col.rgb = linear_to_pq(pq_to_linear(col.rgb) * exposure_mul);
         } else {
@@ -146,9 +166,28 @@ pub fn exposure_ev() -> f32 {
     f32::from_bits(EXPOSURE_EV.load(Ordering::Relaxed))
 }
 
-/// Whether a non-zero exposure offset is currently active.
+#[derive(Default)]
+struct Light {
+    ev: [f32; 2],
+    flags: u32,
+}
+
+fn light() -> &'static Light {
+    static SETTINGS: std::sync::OnceLock<Light> = std::sync::OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        let read = |key| std::env::var(key).ok().and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+        let ev = |key| read(key).clamp(-8, 8) as f32 * 0.25;
+        let percent = |key| read(key).clamp(0, 100) as u32;
+        Light {
+            ev: [ev("LARP_MINC_SDR"), ev("LARP_MINC_HDR")],
+            flags: (percent("LARP_MINC_GLOW") << 8) | (percent("LARP_MINC_RAYS") << 16),
+        }
+    })
+}
+
+/// Whether the scene requires the final color pass.
 pub(crate) fn exposure_active() -> bool {
-    exposure_ev().abs() > 1e-4
+    exposure_ev().abs() > 1e-4 || light().flags != 0 || light().ev[crate::hdr::hdr_active() as usize] != 0.0
 }
 
 /// Status string for the F10 settings menu.
@@ -478,7 +517,7 @@ pub(crate) fn record(
         list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
-        let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
+        let exposure_mul = if blend { 1.0f32 } else { (exposure_ev() + light().ev[hdr as usize]).clamp(-2.0, 2.0).exp2() };
         let paper_white = crate::hdr::paper_white();
         let flags: u32 = if hdr && blend {
             2
@@ -487,6 +526,7 @@ pub(crate) fn record(
         } else {
             0
         };
+        let flags = flags | if blend { 0 } else { light().flags };
         let window_viewport = aspect_viewport(size);
         let mut vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,

@@ -46,7 +46,7 @@ pub(super) fn label(p: &mut Painter, s: &str, x: f32, y: f32, size: f32, c: Rgba
     p.text(s, x, y, ty(size), c, false);
 }
 pub(super) fn fit(p: &mut Painter, s: &str, w: f32, size: f32) -> String {
-    let mut t = s.chars().take(150).collect::<String>();
+    let mut t = (p.translate)(s).chars().take(150).collect::<String>();
     if p.measure(&t, ty(size), false) > w {
         while p.measure(&t, ty(size), false) > w - 22. && !t.is_empty() {
             t.pop();
@@ -239,17 +239,18 @@ impl AppState {
             }
         }
         let size = if id == PLAY { 25. } else { 16. };
-        let t = fit(p, s, r.w - 16., size);
+        let t = fit(p, s, r.w - if id == PLAY { 44. } else { 16. }, size);
         p.text_center(
             &t,
-            r.x + r.w * 0.5 + if id == PLAY { 12. } else { 0. },
+            r.x + r.w * 0.5 + if id == PLAY { 14. } else { 0. },
             r.y + r.h * 0.5 + size * 0.35,
             ty(size),
             if hot || active { DARK } else { WHITE },
         );
         if id == PLAY {
+            let left = r.x + r.w * 0.5 - p.measure(&t, ty(size), false) * 0.5 - 14.;
             p.shape(
-                Rect::new(r.x + r.w * 0.5 - 53., r.y + r.h * 0.5 - 10., 17., 20.),
+                Rect::new(left, r.y + r.h * 0.5 - 10., 17., 20.),
                 Shape::TriangleRight,
                 DARK,
             );
@@ -266,7 +267,7 @@ impl AppState {
         p.rect(Rect::new(x, y, 54., 30.), track, 15.);
         p.rect(Rect::new(x + 4. + dx, y + 4., 22., 22.), knob, 11.)
     }
-    fn back(&mut self, p: &mut Painter, x: f32, y: f32, title: &str) {
+    pub(super) fn back(&mut self, p: &mut Painter, x: f32, y: f32, title: &str) {
         self.button(
             p,
             BACK,
@@ -340,6 +341,10 @@ impl AppState {
         text.set_scale(s);
         packet.reset(spec, self.seq);
         let mut p = Painter::new(&mut packet, &mut text);
+        let language = self.settings.get("ui", "language").and_then(|v| v.as_str()).unwrap_or("auto");
+        if crate::zh::enabled(language) {
+            p.translate = crate::zh::translate;
+        }
         p.s = s;
         p.begin_slot(SLOT_MIDDLE);
         if self.page != Page::Home {
@@ -367,6 +372,8 @@ impl AppState {
                 | Page::Experimental
                 | Page::PreLaunch => self.list(&mut p, x + slide, y),
                 Page::Mods => self.paint_mods(&mut p, x + slide, y),
+                Page::Pictures => self.paint_pictures(&mut p, x + slide, y),
+                Page::Lighting => self.lighting(&mut p, x + slide, y),
                 Page::Diagnostics => self.diagnostics(&mut p, x + slide, y),
                 Page::Tools => self.tools(&mut p, x + slide, y),
                 Page::Achievements => self.paint_achievements(&mut p, x + slide, y),
@@ -980,6 +987,9 @@ impl AppState {
     fn list(&mut self, p: &mut Painter, x: f32, y: f32) {
         let title = self.page.section().unwrap().title();
         label(p, title, x + LIST_X, y + 140., 30., WHITE);
+        if self.page == Page::Graphics {
+            self.button(p, PIC_OPEN, Rect::new(x + SIDE_X, y + 106., SIDE_W, 40.), "画质预设管理", false);
+        }
         let bar = Rect::new(x + 420., y + 106., 382., 38.);
         let has_query = !self.settings_search.is_empty();
         p.rect(bar, BASE, 10.);
@@ -1642,6 +1652,33 @@ impl AppState {
         );
     }
 
+    fn lighting(&mut self, p: &mut Painter, x: f32, y: f32) {
+        self.back(p, x, y, "Lighting and rendering");
+        self.button(p, LIGHT_HELP, Rect::new(x + 754., y + 116., 220., 40.), "Help (Chinese)", false);
+        for (i, title) in ["Highlight compression", "Light streak suppression", "SDR exposure offset", "HDR exposure offset"].iter().enumerate() {
+            let top = y + 185. + i as f32 * 61.;
+            let value = light_value(&self.cfg, i);
+            let text = if i < 2 { format!("{value}%") } else { format!("{:+.2} EV", value as f32 * 0.25) };
+            label(p, title, x + 52., top + 27., 19., WHITE);
+            label(p, &text, x + 647., top + 27., 18., CYAN);
+            for (j, sign) in ["-", "+"].iter().enumerate() {
+                self.button(p, LIGHT_FIRST + (2*i+j) as u32, Rect::new(x + 540. + j as f32 * 240., top, 76., 40.), sign, false);
+            }
+        }
+        let g = &self.cfg.graphics;
+        let now = [g.dlss_nr_intensity, g.dlss_nr_structure, g.dlss_nr_tone, g.dlss_nr_skin];
+        let look = NR_LOOKS.iter().find(|l| l.1 == now).map_or("Custom", |l| l.0);
+        label(p, &format!("DLSS 5 look: {look}   (requires DLSS 5)"), x + 52., y + 465., 19., WHITE);
+        for (i, (name, values)) in NR_LOOKS.iter().enumerate() {
+            self.button(p, NR_FIRST + i as u32, Rect::new(x + 52. + i as f32 * 300., y + 487., 280., 44.), name, *values == now);
+        }
+        self.button(p, LIGHT_RESET, Rect::new(x + 52., y + 563., 280., 44.), "Reset lighting", false);
+        if beer_rr::can_restore(&self.cfg) {
+            self.button(p, BEER_RESTORE, Rect::new(x + 352., y + 563., 440., 44.), "Restore settings before Beer RR", false);
+        }
+        label(p, "Restart the game to apply. Streak filtering may soften fine bright details.", x + 52., y + 666., 16., SUB);
+    }
+
     fn diagnostics(&mut self, p: &mut Painter, x: f32, y: f32) {
         self.back(p, x, y, "Performance diagnostics");
         let flags = diagnostic_flags(&self.cfg);
@@ -1668,7 +1705,11 @@ impl AppState {
             self.button(p, *id, Rect::new(x + 48. + i as f32 * 298., y + 573., 284., 48.), title, *id == DIAG_EXPORT);
         }
         label(p, "Export the latest session before starting another game. Only diagnostic lines are included.", x + 48., y + 663., 16., SUB);
-        label(p, "For a lighter capture, enable Game performance and DLSS 5 only.", x + 48., y + 696., 16., SUB);
+        if self.last_sample.as_ref().is_none_or(|(time, _)| time.elapsed() >= Duration::from_secs(1)) {
+            self.last_sample = Some((Instant::now(), latest_performance(&self.root)));
+        }
+        let sample = self.last_sample.as_ref().and_then(|(_, text)| text.as_deref());
+        label(p, sample.unwrap_or("Enable Game performance to see FPS and VRAM samples here."), x + 48., y + 696., 16., CYAN);
     }
 
     fn tools(&mut self, p: &mut Painter, x: f32, y: f32) {
@@ -1677,7 +1718,8 @@ impl AppState {
         let enabled = diagnostic_flags(&self.cfg).iter().filter(|&&v| v).count();
         let diag_title = format!("Performance diagnostics  {enabled}/4");
         self.button(p, DIAG_PAGE, Rect::new(x + 156., y + 118., 338., 36.), &diag_title, enabled > 0);
-        let status_fit = fit(p, &status_line, 440., 15.);
+        self.button(p, LIGHT_PAGE, Rect::new(x + 506., y + 118., 180., 36.), "Lighting", false);
+        let status_fit = fit(p, &status_line, 285., 15.);
         let status_col = if self.update.is_some() { CYAN } else { SUB };
         p.text_right(&status_fit, x + 984., y + 141., ty(15.), status_col, false);
         let check_label = if self.update_job.is_some() {

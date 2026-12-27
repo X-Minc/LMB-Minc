@@ -1289,14 +1289,20 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
 /// one. For a submission that runs them at once, which takes only lists
 /// without waits.
 pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
+    let mut out = Vec::new();
+    append_host_lists(this, &mut out);
+    out
+}
+
+pub(crate) fn append_host_lists<'a>(this: This, out: &mut Vec<&'a crate::host::HostList>) {
     let this = thin::for_external(this);
     if this.is_null() {
-        return Vec::new();
+        return;
     }
     // SAFETY: the title passes one of our lists, closed: nothing records
     // into it.
     let list = unsafe { &*this.cast::<List>() };
-    list.earlier.iter().map(|p| p.host.as_ref()).chain(list.host.as_deref()).collect()
+    out.extend(list.earlier.iter().map(|p| p.host.as_ref()).chain(list.host.as_deref()));
 }
 
 /// Runs `f` on the host list and draw state of the title's list `this`, if it is one of

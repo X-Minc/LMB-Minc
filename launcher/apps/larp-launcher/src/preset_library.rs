@@ -59,6 +59,13 @@ pub fn is_toml(path: &Path) -> bool {
 
 pub fn discover(root: &Path) -> Vec<Preset> {
     let mut presets = BUILTIN_PRESETS.to_vec();
+    presets.extend(custom(root).into_iter().map(|(preset, _)| preset));
+    presets
+}
+
+fn custom(root: &Path) -> Vec<(Preset, PathBuf)> {
+    let mut names = BUILTIN_PRESETS.to_vec();
+    let mut presets = Vec::new();
     let Ok(dir) = crate::inside(root, Path::new("presets")) else {
         return presets;
     };
@@ -73,11 +80,70 @@ pub fn discover(root: &Path) -> Vec<Preset> {
         if is_toml(&path)
             && let Ok(mut imported) = read_preset(&path)
         {
-            make_unique(&presets, &mut imported.preset);
-            presets.push(imported.preset);
+            make_unique(&names, &mut imported.preset);
+            names.push(imported.preset.clone());
+            presets.push((imported.preset, path));
         }
     }
     presets
+}
+
+fn checked_path(root: &Path, expected: &Preset) -> Result<PathBuf> {
+    custom(root)
+        .into_iter()
+        .find(|(preset, _)| preset == expected)
+        .map(|(_, path)| path)
+        .context("预设已被外部修改，请重新打开预设管理")
+}
+
+/// Names are metadata only. New files always have a launcher-generated name.
+pub fn store_picture(root: &Path, previous: Option<&Preset>, picture: &Preset) -> Result<PathBuf> {
+    let name = picture.name.trim();
+    ensure!(
+        !name.is_empty()
+            && name == picture.name
+            && name.chars().count() <= 80
+            && !name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')),
+        "请输入有效的预设名称"
+    );
+    ensure!(
+        !["Custom", "Imported", "自定义", "高端电脑", "低配（8 GB）"]
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(name)),
+        "请换一个预设名称"
+    );
+    let all = discover(root);
+    ensure!(
+        !all.iter().any(|p| Some(p) != previous
+            && (p.name.eq_ignore_ascii_case(name)
+                || display_name(&p.name).eq_ignore_ascii_case(name))),
+        "已有同名预设"
+    );
+    let dir = crate::inside(root, Path::new("presets"))?;
+    fs::create_dir_all(&dir)?;
+    let path = if let Some(old) = previous {
+        checked_path(root, old)?
+    } else {
+        let path = dir.join(format!("preset-{}.toml", crate::nonce()));
+        ensure!(!path.try_exists()?, "预设文件名冲突，请重试");
+        path
+    };
+    let text = presets::export_preset(&picture.settings, name);
+    let checked = presets::import_preset(&text)?;
+    ensure!(
+        checked.preset.settings == picture.settings,
+        "无法完整保存预设"
+    );
+    crate::atomic(&path, text.as_bytes())?;
+    Ok(path)
+}
+
+pub fn delete_picture(root: &Path, preset: &Preset) -> Result<()> {
+    let path = checked_path(root, preset)?;
+    crate::clean(&path)?;
+    fs::remove_file(path).context("删除预设失败")
 }
 
 fn make_unique(presets: &[Preset], preset: &mut Preset) {
@@ -137,6 +203,16 @@ pub fn settings_fingerprint(doc: &LmbDoc) -> String {
                 .unwrap_or_else(|| "default".into())
         }))
         .collect::<Vec<_>>();
+    let mut values = values;
+    for key in presets::LIGHT_KEYS {
+        if let Some(v) = doc
+            .get("overrides", key)
+            .and_then(LmbValue::scalar_text)
+            .filter(|v| v != "0")
+        {
+            values.push(format!("{key}={v}"));
+        }
+    }
     let data = serde_json::to_vec(&values).expect("setting values are strings");
     format!("{:x}", Sha256::digest(data))
 }

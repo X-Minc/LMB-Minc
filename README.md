@@ -1,22 +1,22 @@
-# LMB-Minc 1.0.0
+# LMB-Minc 1.1.1
 
 **English** · [简体中文](README.zh-CN.md)
 
 **Windows x64 · Direct3D 12 · Community edition**
 
-LMB-Minc is a Windows compatibility layer for Xbox Series (GDK) games, based on [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1). This release focuses on asset streaming while driving in cities and reclaiming video memory after DLSS quality changes.
+LMB-Minc is a Windows compatibility layer for Xbox Series (GDK) games, based on [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1). This stable release focuses on asset streaming while driving in cities and reclaiming video memory after DLSS quality changes.
 
-[Quick start](#quick-start) · [Migrating saves and mods](#migrating-saves-and-mods) · [Changes from LarpMoreBetter 0.8.1](#changes-from-larpmorebetter-081) · [Performance diagnostics](#performance-diagnostics) · [Build from source](#build-from-source)
+[Quick start](#quick-start) · [Migrating saves and mods](#migrating-saves-and-mods) · [Language and F10](#language-and-f10) · [Changes from LarpMoreBetter 0.8.1](#changes-from-larpmorebetter-081) · [Performance diagnostics](#performance-diagnostics) · [Build from source](#build-from-source)
 
 ## Quick start
 
-1. Download `LMB-Minc-1.0.0-Win64.zip` from the [release page](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.0.0). Extract the entire archive into a new folder. The package and binary build commits are in `bin/BUILD.txt`. The **Source code** links on GitHub point to the release tag.
+1. Download `LMB-Minc-1.1.1-Win64.zip` from the [release page](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.1). Extract the entire archive into a new folder. The package and binary build commits are in `bin/BUILD.txt`. The **Source code** links on GitHub point to the release tag.
 2. Double-click `start-portable.cmd`. The script creates an `appdata` folder inside the installation directory for portable application data.
 3. Select your own game folder in the launcher, review the graphics settings and start the game. The performance HUD and detailed diagnostics are off on a fresh install.
 
-To verify the download, run `Get-FileHash .\LMB-Minc-1.0.0-Win64.zip -Algorithm SHA256` in PowerShell and compare the result with `LMB-Minc-1.0.0-Win64.zip.sha256` on the release page.
+To verify the download, run `Get-FileHash .\LMB-Minc-1.1.1-Win64.zip -Algorithm SHA256` in PowerShell and compare the result with `LMB-Minc-1.1.1-Win64.zip.sha256` on the release page.
 
-Before upgrading, back up `lmb.toml`. If you are migrating from LarpMoreBetter 0.8.1, try the new defaults first and transfer your settings one at a time. The launcher displays `0.8.1` as the upstream engine compatibility version.
+Before upgrading, back up `lmb.toml` and the `presets` folder. If you are migrating from LarpMoreBetter 0.8.1, try the new defaults first and transfer your settings one at a time. The launcher displays `0.8.1` as the upstream engine compatibility version.
 
 ## Migrating saves and mods
 
@@ -38,18 +38,47 @@ If the old launcher stores saves in a different format, copying or renaming the 
 
 Use only trusted plugins. Do not copy the entire old launcher or overwrite the new installation's `bin` folder. Mod compatibility depends on the game and loader versions.
 
+## Language and F10
+
+Open **Overlay & HUD → Language** in the launcher or press **F10** in game and open the same section. The setting is available in standard mode. Both interfaces share one preference and save changes automatically under `[ui]` in `lmb.toml`.
+
+| Option | Saved value | Behavior |
+| --- | --- | --- |
+| Follow system (default) | `auto` | Uses Simplified Chinese when it is the preferred system language and English otherwise. |
+| English | `en` | Always uses English. |
+| 简体中文 | `zh-CN` | Always requests Simplified Chinese. |
+
+The interface changes immediately. After the game closes, the launcher reads the choice saved in F10. This setting leaves game dialogue and subtitles unchanged. The launcher accepts Chinese names and English keywords in settings search. If Windows lacks Chinese glyphs, F10 falls back to English. Install Microsoft YaHei, SimHei or SimSun for Chinese text.
+
+### Graphics presets
+
+In F10, **Graphics → Picture presets** offers five built-in presets and the first four valid custom presets sorted by filename. Restart the game after applying a preset to load all settings. Export a preset to save it in `presets`. The game refreshes the list at launch.
+
+Close the game before managing presets in the launcher's **Graphics** tab. Save the current settings under a new name or apply an existing preset before starting the game. You can overwrite, rename or delete custom presets. Restoring default graphics settings keeps saved presets.
+
+Presets include DLSS 5, Beer RR, frame generation, ray tracing, bloom, light rays, SDR/HDR exposure and memory management. Export your current settings as TOML to transfer them to another PC. Check the VRAM budget on the destination GPU.
+
+### Lighting and rendering
+
+- Open **Tools → Lighting** and restart the game after making changes. The in-app guide explains the controls. For long light streaks, try 20% thin-line suppression. If light sources still look too bright, try 20% highlight compression. Both default to off. Suppression uses neighboring pixels and may soften bright detail. Compression reduces highlights without changing the game's halo radius or ray length.
+- SDR and HDR have separate exposure offsets in 0.25 EV steps. The combined offset and global exposure are limited to ±2 EV. Resetting lighting clears both offsets and the two controls above.
+- DLSS 5 presets use strength, structure, tone and skin, in that order. Original uses 100/50/50/50, Natural uses 70/40/30/40 and Enhanced uses 100/65/60/55. Other combinations appear as Custom. Enable DLSS 5 separately.
+- When you enable Beer RR in this launcher, it backs up five settings. Restore them from the lighting page. Enabling Beer RR again replaces that backup.
+- GPU submissions reuse command list containers within a batch, filter waits by resource index and favor the best available upload space. **Tools → Performance diagnostics** shows the latest complete sample of frame rate, VRAM usage, budget and shared memory. `low1_fps` uses the average duration of the slowest 1% of frames in the current window. A short window may include only one such frame.
+
 ## Changes from LarpMoreBetter 0.8.1
 
 The baseline is upstream `v0.8.1` (`82a3657`).
 
-| Area | Changes in 1.0.0 |
+| Area | Changes in 1.1.1 |
 | --- | --- |
 | DLSS 5 neural rendering | Includes changes from PR #444 and the openNR path. Auto selects FP8 on RTX 50 and community FP16 on RTX 20, 30 and 40 GPUs. Check diagnostics for the actual backend. |
 | DLSS Super Resolution | Set `LARP_DLSS_SR_REUSE=1` to reuse compatible standard SR instances across contexts. By default, a change in internal resolution rebuilds the SR instance. Regular cleanup checks memory pressure up to three more times. |
 | VRAM residency | Resource management adapts to budget and pressure. WDDM residency priority is enabled by default on supported GPUs. Post-switch checks reclaim idle resources only. |
 | Rendering and scheduling | Improves descriptor waits, temporary texture metadata caching, PSO queue scans and frame timing. Uploads reuse available space. Hash sets deduplicate ray-tracing acceleration structure resources. |
 | City driving and streaming | Precise copy waits are enabled by default. The graphics queue waits only for relevant copies when dependencies are known and falls back to a full wait otherwise. |
-| Queue synchronization | Polls memory before sleeping. Polling lasts up to 250 microseconds. This can increase CPU use. |
+| Queue synchronization | Polls memory before sleeping. The polling limit adapts between 25 and 250 microseconds using at least 32 recent hits. This can increase CPU use. |
+| Language | The launcher and F10 share the same automatically saved language setting. |
 | Diagnostics | Adds performance, neural rendering, DLSS quality switching and GPU timing options, ZIP export and the `tools/perf-v9.cjs` CSV converter. Detailed diagnostics and the HUD default to off on fresh installs. |
 
 Results vary with drivers, workload and memory pressure. Compare the same route, graphics settings and frame generation mode. Track base FPS, P99 frame time and long frames.
@@ -77,7 +106,7 @@ Open **Tools → Performance diagnostics**. Selected options take effect on the 
 | --- | --- | --- |
 | Stuttering while driving | Game performance | Base FPS, P95/P99 frame times, long frames, uploads and VRAM budget |
 | Unexpected DLSS 5 behavior | DLSS 5 neural rendering | Active backend, call counts, error codes and history resets |
-| FPS drops after a quality change | DLSS quality changes | The 30 frames before and 120 frames after an in-game quality change |
+| FPS drops after a quality change | DLSS quality switching | The 30 frames before and 120 frames after an in-game quality change |
 | High GPU time | Detailed GPU timing | Graphics and compute queues. Enable DLSS 5 diagnostics too for neural rendering GPU time. |
 
 Detailed GPU timing can reduce FPS. After reproducing the issue, exit the game and export the diagnostics ZIP **before starting another session**. Find the archive in `logs`. Turn off all diagnostics when finished and switch the performance HUD off separately.
@@ -148,14 +177,14 @@ For an existing Visual Studio installation, use Visual Studio Installer to add M
 
 ### Get the source
 
-Check out the release tag in PowerShell or enter the root of your existing 1.0.0 checkout.
+Check out the release tag in PowerShell or enter the root of your existing 1.1.1 checkout.
 
 ```powershell
-git clone --single-branch --branch v1.0.0 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.0.0
-Set-Location LMB-Minc-1.0.0
+git clone --single-branch --branch v1.1.1 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.1
+Set-Location LMB-Minc-1.1.1
 ```
 
-To compile only the engines and launcher, run `node packaging/minc/build.cjs --build-only`. Outputs go under `target/programs/1.0.0/`. For a complete portable ZIP, continue below.
+To compile only the engines and launcher, run `node packaging/minc/build.cjs --build-only`. Outputs go under `target/programs/1.1.1/`. For a complete portable ZIP, continue below.
 
 ### Prepare runtime files and models
 
@@ -185,7 +214,7 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-The first command prepares and verifies runtime files. The second verifies again, builds the x86-64-v3 and Zen 5 engines and the launcher, creates the ZIP and checks every extracted file. Find the archive, both READMEs, feature notes and SHA-256 checksum in the new subdirectory under `target/dist/1.0.0/`.
+The first command prepares and verifies runtime files. The second verifies again, builds the x86-64-v3 and Zen 5 engines and the launcher, creates the ZIP and checks every extracted file. Find the archive, both READMEs, feature notes and SHA-256 checksum in the new subdirectory under `target/dist/1.1.1/`.
 
 - `--no-upstream` prevents automatic downloads of the upstream release.
 - `--offline` disables runtime downloads and uses Cargo's `--frozen` mode. Prepare the toolchain, dependency cache and runtime files first.
