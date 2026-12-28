@@ -10,6 +10,7 @@ const { join, resolve, dirname } = path
 const options = new Set(process.argv.slice(2))
 const env = process.env
 const folder = manifest.name
+const guides = ['README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'BUILD.md']
 const upstreamFolder = path.basename(new URL(manifest.upstream.url).pathname, '.zip')
 const cache = resolve('target/minc-runtime')
 const local = resolve(env.LMB_RUNTIME_DIR || 'target/runtime-input')
@@ -157,8 +158,8 @@ function assemble(work, sources, binaries, version, commit, launcherCommit = com
   fs.writeFileSync(join(stage, 'bin/BUILD.txt'), info.join('\n') + '\n')
   fs.writeFileSync(join(stage, 'README.txt'), 'LMB-Minc ' + version +
     '\r\nExtract into a new directory. Run start-portable.cmd or larp-launcher.exe.\r\n' +
-    'Supply your own game files. See README.md (English) or README.zh-CN.md (Simplified Chinese) for release notes and bin/legal for licenses.\r\n')
-  for (const doc of ['README.md', 'README.zh-CN.md']) copy(doc, join(stage, doc))
+    'Supply your own game files. See README.md (English) or README.zh-CN.md (Simplified Chinese) for setup, CHANGELOG.md for release notes and bin/legal for licenses.\r\n')
+  for (const doc of guides) copy(doc, join(stage, doc))
   const sums = list(stage).map(file => sha(join(stage, file)) + '  ' + file)
   fs.writeFileSync(join(stage, 'bin/SHA256SUMS.txt'), sums.join('\n') + '\n')
   const name = manifest.name
@@ -175,7 +176,7 @@ function assemble(work, sources, binaries, version, commit, launcherCommit = com
   for (const file of original) {
     if (sha(join(stage, file)) !== sha(join(restored, file))) throw Error('Corrupt ZIP member: ' + file)
   }
-  for (const doc of ['README.md', 'README.zh-CN.md']) copy(doc, join(publish, doc))
+  for (const doc of guides) copy(doc, join(publish, doc))
   copy('FEATURES.md', join(publish, name + '.md'))
   fs.writeFileSync(zip + '.sha256', sha(zip) + '  ' + name + '.zip\n')
   const dest = resolve('target/dist', version, path.basename(work))
