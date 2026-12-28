@@ -1,14 +1,14 @@
-# LMB-Minc 1.1.1
+# LMB-Minc 1.1.0
 
 [English](README.md) · **简体中文**
 
 **Windows x64 · Direct3D 12 · 社区维护版**
 
-LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。1.1.1 是正式版，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
+LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，为 Xbox Series（GDK）游戏提供 Windows 兼容运行环境。1.1.0 是正式版，重点改善城区驾驶时的资源加载，以及切换 DLSS 画质档位后的显存回收。
 
 [快速开始](#快速开始) · [迁移存档和模组](#迁移存档和模组) · [相对 LarpMoreBetter 0.8.1 的变化](#相对-larpmorebetter-081-的变化) · [性能诊断](#性能诊断) · [源码构建](#源码构建)
 
-## 1.1.1 使用说明
+## 1.1.0 使用说明
 
 图形启动器和游戏内 F10 菜单共用语言设置，默认**跟随系统**。系统首选语言为简体中文时显示中文，其他情况显示 English。也可以手动选择**简体中文**或 **English**。启动器设置页支持中文名称和英文关键词搜索。升级前请备份个人配置，解压到新目录。
 
@@ -32,13 +32,13 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 ## 快速开始
 
-1. 从 [1.1.1 正式版](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.1) 下载 `LMB-Minc-1.1.1-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录打包和二进制构建提交。GitHub Release 的 **Source code** 提供同版本源码。
+1. 从 [1.1.0 正式版](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.0) 下载 `LMB-Minc-1.1.0-Win64.zip`，完整解压到新目录。压缩包内的 `bin/BUILD.txt` 记录打包和二进制构建提交。GitHub Release 的 **Source code** 提供同版本源码。
 2. 双击 `start-portable.cmd` 启动便携版。脚本会在当前目录下创建 `appdata`，用于存放便携环境的应用数据。
 3. 在图形启动器中选择自己的游戏目录，确认图形设置后启动游戏。首次安装默认关闭性能悬浮窗和详细诊断。
 
-从 LarpMoreBetter 0.8.1 迁移时，请先备份原有的 `lmb.toml`。可以先用 1.1.1 的默认设置启动，再逐项迁移个人设置。启动器中的 `0.8.1` 是上游引擎兼容版本。
+从 LarpMoreBetter 0.8.1 迁移时，请先备份原有的 `lmb.toml`。可以先用 1.1.0 的默认设置启动，再逐项迁移个人设置。启动器中的 `0.8.1` 是上游引擎兼容版本。
 
-可以在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.1.1-Win64.zip -Algorithm SHA256`，将输出与 Release 中的 `LMB-Minc-1.1.1-Win64.zip.sha256` 核对。
+可以在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.1.0-Win64.zip -Algorithm SHA256`，将输出与 Release 中的 `LMB-Minc-1.1.0-Win64.zip.sha256` 核对。
 
 ## 迁移存档和模组
 
@@ -62,9 +62,9 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 ## 相对 LarpMoreBetter 0.8.1 的变化
 
-对比基准是上游 `v0.8.1`（`82a3657`）。下表列出从该版本升级到 1.1.1 时可用的主要改动与默认行为。
+对比基准是上游 `v0.8.1`（`82a3657`）。下表列出从该版本升级到 1.1.0 时可用的主要改动与默认行为。
 
-| 范围 | 1.1.1 的变化 |
+| 范围 | 1.1.0 的变化 |
 | --- | --- |
 | DLSS 5 神经渲染 | 加入 PR #444 和 openNR 路径相关改动。启动器的 Auto 模式为 RTX 50 系列选择 FP8，为 RTX 20、30、40 系列选择社区 FP16，加载结果可通过诊断确认。 |
 | DLSS 超分辨率 | 设置 `LARP_DLSS_SR_REUSE=1` 可启用兼容的普通 DLSS SR 实例跨上下文复用。画质切档改变内部渲染分辨率时，默认重建 SR 实例，并在后续常规清理周期内按显存压力复查最多三次。 |
@@ -170,14 +170,14 @@ if (!(Get-Command clang-cl.exe -ErrorAction SilentlyContinue)) { Write-Output 'O
 
 ### 获取源码
 
-在 PowerShell 中执行以下命令，检出与正式发布包对应的源码。已有 1.1.1 源码时，直接进入仓库根目录。
+在 PowerShell 中执行以下命令，检出与正式发布包对应的源码。已有 1.1.0 源码时，直接进入仓库根目录。
 
 ```powershell
-git clone --single-branch --branch v1.1.1 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.1
-Set-Location LMB-Minc-1.1.1
+git clone --single-branch --branch v1.1.0 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.0
+Set-Location LMB-Minc-1.1.0
 ```
 
-只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/1.1.1/`。制作完整便携包请继续以下步骤。
+只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/1.1.0/`。制作完整便携包请继续以下步骤。
 
 ### 准备运行库和模型
 
@@ -207,7 +207,7 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、中英文 README、特性说明和 SHA-256 校验文件位于 `target/dist/1.1.1/` 下本次构建的子目录。
+第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、中英文 README、特性说明和 SHA-256 校验文件位于 `target/dist/1.1.0/` 下本次构建的子目录。
 
 - `--no-upstream` 禁止自动下载上游发布包。
 - `--offline` 禁止下载运行库，并使用 Cargo 的 `--frozen` 模式。请提前准备工具链、依赖缓存和运行库。

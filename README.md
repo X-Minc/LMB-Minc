@@ -1,4 +1,4 @@
-# LMB-Minc 1.1.1
+# LMB-Minc 1.1.0
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -10,11 +10,11 @@ LMB-Minc is a Windows compatibility layer for Xbox Series (GDK) games, based on 
 
 ## Quick start
 
-1. Download `LMB-Minc-1.1.1-Win64.zip` from the [release page](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.1). Extract the entire archive into a new folder. The package and binary build commits are in `bin/BUILD.txt`. The **Source code** links on GitHub point to the release tag.
+1. Download `LMB-Minc-1.1.0-Win64.zip` from the [release page](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.0). Extract the entire archive into a new folder. The package and binary build commits are in `bin/BUILD.txt`. The **Source code** links on GitHub point to the release tag.
 2. Double-click `start-portable.cmd`. The script creates an `appdata` folder inside the installation directory for portable application data.
 3. Select your own game folder in the launcher, review the graphics settings and start the game. The performance HUD and detailed diagnostics are off on a fresh install.
 
-To verify the download, run `Get-FileHash .\LMB-Minc-1.1.1-Win64.zip -Algorithm SHA256` in PowerShell and compare the result with `LMB-Minc-1.1.1-Win64.zip.sha256` on the release page.
+To verify the download, run `Get-FileHash .\LMB-Minc-1.1.0-Win64.zip -Algorithm SHA256` in PowerShell and compare the result with `LMB-Minc-1.1.0-Win64.zip.sha256` on the release page.
 
 Before upgrading, back up `lmb.toml` and the `presets` folder. If you are migrating from LarpMoreBetter 0.8.1, try the new defaults first and transfer your settings one at a time. The launcher displays `0.8.1` as the upstream engine compatibility version.
 
@@ -70,7 +70,7 @@ Presets include DLSS 5, Beer RR, frame generation, ray tracing, bloom, light ray
 
 The baseline is upstream `v0.8.1` (`82a3657`).
 
-| Area | Changes in 1.1.1 |
+| Area | Changes in 1.1.0 |
 | --- | --- |
 | DLSS 5 neural rendering | Includes changes from PR #444 and the openNR path. Auto selects FP8 on RTX 50 and community FP16 on RTX 20, 30 and 40 GPUs. Check diagnostics for the actual backend. |
 | DLSS Super Resolution | Set `LARP_DLSS_SR_REUSE=1` to reuse compatible standard SR instances across contexts. By default, a change in internal resolution rebuilds the SR instance. Regular cleanup checks memory pressure up to three more times. |
@@ -177,14 +177,14 @@ For an existing Visual Studio installation, use Visual Studio Installer to add M
 
 ### Get the source
 
-Check out the release tag in PowerShell or enter the root of your existing 1.1.1 checkout.
+Check out the release tag in PowerShell or enter the root of your existing 1.1.0 checkout.
 
 ```powershell
-git clone --single-branch --branch v1.1.1 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.1
-Set-Location LMB-Minc-1.1.1
+git clone --single-branch --branch v1.1.0 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.0
+Set-Location LMB-Minc-1.1.0
 ```
 
-To compile only the engines and launcher, run `node packaging/minc/build.cjs --build-only`. Outputs go under `target/programs/1.1.1/`. For a complete portable ZIP, continue below.
+To compile only the engines and launcher, run `node packaging/minc/build.cjs --build-only`. Outputs go under `target/programs/1.1.0/`. For a complete portable ZIP, continue below.
 
 ### Prepare runtime files and models
 
@@ -214,7 +214,7 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-The first command prepares and verifies runtime files. The second verifies again, builds the x86-64-v3 and Zen 5 engines and the launcher, creates the ZIP and checks every extracted file. Find the archive, both READMEs, feature notes and SHA-256 checksum in the new subdirectory under `target/dist/1.1.1/`.
+The first command prepares and verifies runtime files. The second verifies again, builds the x86-64-v3 and Zen 5 engines and the launcher, creates the ZIP and checks every extracted file. Find the archive, both READMEs, feature notes and SHA-256 checksum in the new subdirectory under `target/dist/1.1.0/`.
 
 - `--no-upstream` prevents automatic downloads of the upstream release.
 - `--offline` disables runtime downloads and uses Cargo's `--frozen` mode. Prepare the toolchain, dependency cache and runtime files first.
