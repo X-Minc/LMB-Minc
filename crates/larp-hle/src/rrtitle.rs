@@ -1,6 +1,8 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Relaxed, Release}};
 
+mod pool;
+
 const REFL_FRAME: usize = 0x0876_E1A0;
 const REFL_FRAME_PUBLISHED: usize = 0x0876_E1F0;
 const REFL_HISTORY_VALID: usize = 0x0876_E1D0;
@@ -99,8 +101,7 @@ pub(crate) fn startup_backend(boot_upscaler: Option<u32>) -> Result<(), &'static
     use larp_gpu::dlss;
     backend_for(boot_upscaler, || {
         dlss::effective_upscaler() == dlss::DLSS_RR && dlss::answers()
-    })?;
-    if larp_gpu::cardmem::share_pool() { Err("alias_pool_shared") } else { Ok(()) }
+    })
 }
 
 pub(crate) fn backend_for(
@@ -838,7 +839,20 @@ fn log_arm(mode: TitleMode, sites: &[Site], outcome: &ArmOutcome) {
 /// Puts the title in the mode `LARP_RR_RAW_TITLE` asks for, before title threads start; an error
 /// means a failed placement could not be undone and the title must not be started.
 pub fn arm_at_boot(base: usize, reset_hooked: bool) -> Result<(), String> {
-    arm_asked(base, asked_at_boot(), reset_hooked, || startup_backend(crate::settings::boot_upscaler()), hand_to_host)
+    let asked = asked_at_boot();
+    arm_asked(base, asked, reset_hooked, || {
+        startup_backend(crate::settings::boot_upscaler())?;
+        let mode = asked_mode(asked.title);
+        let shared = larp_gpu::cardmem::share_pool();
+        let may_share_later = !shared && mode == TitleMode::Beer && larp_gpu::cardmem::may_share_by_need();
+        pool::prepare(mode, shared, may_share_later, || {
+            // Beer uses the host frame sequence and has no title reset hook.
+            if let Some(why) = refusal(base, crate::settings::applied(), !hooked_mode(mode) || reset_hooked) {
+                return Err(why);
+            }
+            pool::install(base)
+        })
+    }, hand_to_host)
 }
 
 fn asked_at_boot() -> Asked {
@@ -2588,22 +2602,28 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_pool_refuses_the_raw_title_mode_with_its_reason() {
+    fn beer_shared_pool_with_verified_reflections_can_arm() {
+        let backend = pool::prepare(TitleMode::Beer, true, false, || Ok(()));
+        assert_eq!(boot_mode(TitleMode::Beer, true, backend), Ok(TitleMode::Beer));
+    }
+
+    #[test]
+    fn a_shared_pool_refuses_beer_when_the_reflection_factory_cannot_be_verified() {
         let _serial = title_guard::serial();
         clear_globals();
         let mock = title_guard::Guarded::new(0x0880_0000);
         mock.guard(0, 0x0880_0000);
         let mut boot = boot(TitleMode::Beer, true, true);
-        boot.backend = Err("alias_pool_shared");
-        assert_eq!(boot_mode(boot.title, boot.requested, boot.backend), Err("alias_pool_shared"));
+        boot.backend = pool::prepare(boot.title, true, false, || Err("reflection_factory_unavailable"));
+        assert_eq!(boot_mode(boot.title, boot.requested, boot.backend), Err("reflection_factory_unavailable"));
         let mut report = None;
         assert_eq!(arm_for(mock.base, boot, |r| report = Some(r)), Ok(()));
         assert_eq!(mock.hits(), 0);
         assert!(!armed());
         let report = report.unwrap();
-        assert_eq!(report, gpu_report(0, 0, larp_gpu::rrraw::TitleMode::Beer, "alias_pool_shared"));
+        assert_eq!(report, gpu_report(0, 0, larp_gpu::rrraw::TitleMode::Beer, "reflection_factory_unavailable"));
         let line = arm_line(boot.title, &[], &ArmOutcome::refused(report.reason));
-        assert!(line.contains("ok=0 sites=0000000") && line.ends_with("reason=alias_pool_shared"));
+        assert!(line.contains("ok=0 sites=0000000") && line.ends_with("reason=reflection_factory_unavailable"));
     }
 
     #[test]

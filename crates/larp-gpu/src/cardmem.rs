@@ -1491,7 +1491,7 @@ fn share_asked() -> Option<bool> {
 
 /// Whether a native Windows card may still share based on the pool's size
 /// or its remaining local memory, when there is no explicit override.
-pub(crate) fn may_share_by_need() -> bool {
+pub fn may_share_by_need() -> bool {
     share_asked().is_none()
         && !crate::host::on_wine()
         && figures().is_some_and(|f| f.budget < SHARE_BY_NEED_UNDER)

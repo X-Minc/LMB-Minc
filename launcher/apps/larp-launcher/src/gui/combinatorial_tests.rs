@@ -981,6 +981,9 @@ fn home_quick_pill_toggles_the_beer_rr_combo_for_rtx_owners() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let mut a = app(root)?;
+    // Start on a non-RTX adapter regardless of the test machine.
+    a.hw.vendor = Some(0x1002);
+    a.hw.gpu = Some("AMD Radeon RX 6800".into());
     frame(&mut a)?;
     assert!(!a.hits.iter().any(|hit| hit.node == BEER_RR));
 

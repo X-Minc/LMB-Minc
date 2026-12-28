@@ -539,6 +539,9 @@ pub(crate) fn minute(host: &crate::host::Host, now: u64) {
     let dxgi = host.video_memory_segments();
     let summary = MinuteSummary::read(now, dxgi, uma);
     tracing::info!(target: "vram_telemetry", "vram_minute_summary {summary}");
+    if crate::rrraw::state::boot_mode() {
+        crate::poolheap::report_rr_resources();
+    }
 }
 
 /// The title's write-combined heap's allocator object, 0 until named

@@ -95,6 +95,8 @@ const PAGE: usize = 64 << 10;
 
 /// A title object at an address of the pool.
 struct Member {
+    // Set at registration, never inherited by a later user of the address.
+    reflection: bool,
     /// The title object that owns this registration until its final release.
     object: usize,
     /// The end of its title memory.
@@ -104,6 +106,92 @@ struct Member {
     /// (`crate::formatviews::casts_for`).
     desc: D3D12_RESOURCE_DESC,
     casts: Box<[u32]>,
+}
+
+thread_local! {
+    static REFLECTION_PLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The verified reflection factory is synchronous. Scope its marker to this
+/// call and thread, including nested calls, just as in the native renderer.
+pub fn reflection_allocation<T>(allocate: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REFLECTION_PLACEMENT.set(self.0);
+        }
+    }
+    let _restore = Restore(REFLECTION_PLACEMENT.replace(true));
+    allocate()
+}
+
+impl Member {
+    fn new(object: usize, end: usize, desc: D3D12_RESOURCE_DESC, casts: Box<[u32]>) -> Self {
+        Self { object, end, desc, casts, reflection: REFLECTION_PLACEMENT.get() }
+    }
+
+    fn private_for_beer(&self, beer: bool) -> bool {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let d = &self.desc;
+        if !beer || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+            return false;
+        }
+        if self.reflection {
+            return true;
+        }
+        if d.MipLevels > 1 || d.DepthOrArraySize != 1 || d.SampleDesc.Count != 1 {
+            return false;
+        }
+        // The exposure input is a single scalar. Depth and wet-coat inputs
+        // come from outside the reflection factory, before guide registration.
+        if d.Width == 1 && d.Height == 1 {
+            return matches!(d.Format, DXGI_FORMAT_R32_FLOAT | DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R16_FLOAT);
+        }
+        if d.Width < 512 || d.Height < 288 {
+            return false;
+        }
+        if d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+            return d.Format == DXGI_FORMAT_R32G8X24_TYPELESS;
+        }
+        d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+            && matches!(d.Format, DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM)
+    }
+}
+
+// Count the latest registration per title address. These spans can overlap
+// and describe candidate inputs, never physical allocation or residency.
+fn rr_resources(state: &State) -> [(usize, usize); 5] {
+    let mut totals = [(0usize, 0usize); 5];
+    for (&address, members) in &state.members {
+        let Some(m) = members.last() else { continue };
+        let class = if m.private_for_beer(true) {
+            if m.reflection {
+                0
+            } else if m.desc.Width == 1 {
+                1
+            } else if m.desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+                2
+            } else {
+                3
+            }
+        } else if is_rr_guide_target(&m.desc) {
+            4
+        } else {
+            continue;
+        };
+        let (count, bytes) = &mut totals[class];
+        *count += 1;
+        *bytes = bytes.saturating_add(m.end.saturating_sub(address));
+    }
+    totals
+}
+
+pub(crate) fn report_rr_resources() {
+    let Some(totals) = state().as_ref().map(rr_resources) else { return };
+    for (kind, (count, bytes)) in ["reflection", "exposure", "depth", "wet", "guide"].into_iter().zip(totals) {
+        tracing::info!(target: "vram_telemetry",
+            "LARP_RR_RAW_RESOURCES kind={kind} candidates={count} title_span_bytes={bytes}");
+    }
 }
 
 /// Where a member's host copy lies.
@@ -364,7 +452,7 @@ pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESO
     if crate::regions::pool_range_of(address).is_none() {
         return;
     }
-    state().get_or_insert_with(State::default).register(address, Member { object, end, desc, casts });
+    state().get_or_insert_with(State::default).register(address, Member::new(object, end, desc, casts));
 }
 
 /// `object` at `address` ended.
@@ -583,7 +671,7 @@ mod replaced_tests {
         let mut s = laid_out(&[(POOL, 1)]);
         let at = POOL.0;
         let desc = buffer_desc(PAGE as u64);
-        let member = |object| Member { object, end: at + PAGE, desc, casts: Box::default() };
+        let member = |object| Member::new(object, at + PAGE, desc, Box::default());
         s.register(at, member(1));
         s.layouts[0].places.insert(at, Place { object: 1, heap: 0, offset: 0, desc, flags: desc.Flags, tiles: None });
         assert_eq!(s.member_at(at, Some(1)).unwrap().object, 1);
@@ -859,7 +947,11 @@ fn place(
     if placement != crate::regions::pool_placements() {
         return None;
     }
-    let object = s.member_at(address, object)?.object;
+    let member = s.member_at(address, object)?;
+    if member.private_for_beer(crate::rrraw::state::boot_mode()) {
+        return None;
+    }
+    let object = member.object;
     if !s.layouts.iter().any(|l| l.range == range && l.placement == placement) {
         // The layouts of placements before this one, and of reservations the
         // title freed, are replaced: a submission has their heaps let go.
@@ -1305,6 +1397,7 @@ fn lay_out(
         && options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0;
     let tier = options.TiledResourcesTier.0;
     let rr_enabled = crate::dlss::rr_capable();
+    let beer = crate::rrraw::state::boot_mode();
     let mut ones = Vec::new();
     let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     let mut pages_of: Vec<Vec<[usize; 2]>> = Vec::new();
@@ -1312,7 +1405,7 @@ fn lay_out(
         // Use the newest registration. Earlier layouts are still tied to
         // their original objects by Place::object.
         let Some(m) = at.last() else { continue };
-        if exempt_from_pool(m.object, &m.desc, rr_enabled) {
+        if exempt_from_pool(m.object, &m.desc, rr_enabled) || m.private_for_beer(beer) {
             continue;
         }
         // One the title gave no pages has no memory of the pool's.
@@ -2728,6 +2821,50 @@ mod tiled_hardware_tests {
         assert!(first_bytes.chunks_exact(4).all(|t| t == texel), "every texel of the mapped alias holds the clear");
         assert!(read(&zeroed).iter().all(|&b| b == 0), "the discarded and zero-filled alias read back non-zero");
         assert_eq!(host.log_messages(), None, "the D3D12 debug layer reported an error");
+    }
+
+    #[test]
+    fn beer_pool_only_protects_the_factory_lifetime_and_auxiliary_targets() {
+        use super::{Member, State, reflection_allocation};
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let member = |format, flags| Member::new(42, 2 * PAGE, D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 512, Height: 288, DepthOrArraySize: 1, MipLevels: 1, Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Flags: flags,
+            ..Default::default()
+        }, Box::default());
+        let ordinary = || member(DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        let mut state = State::default();
+        let reflection = reflection_allocation(|| {
+            assert!(reflection_allocation(ordinary).private_for_beer(true));
+            ordinary()
+        });
+        assert!(!reflection.private_for_beer(false));
+        state.register(PAGE, reflection);
+        assert_eq!(super::rr_resources(&state)[0], (1, PAGE));
+        assert!(state.member_at(PAGE, Some(42)).unwrap().private_for_beer(true));
+        state.unregister(PAGE, 42);
+        state.register(PAGE, ordinary());
+        assert_eq!(super::rr_resources(&state)[0], (0, 0));
+        assert!(!state.member_at(PAGE, Some(42)).unwrap().private_for_beer(true));
+        let depth = member(DXGI_FORMAT_R32G8X24_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        let wet = member(DXGI_FORMAT_B8G8R8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+        assert!(depth.private_for_beer(true) && wet.private_for_beer(true));
+        assert!(!depth.private_for_beer(false) && !wet.private_for_beer(false));
+        let mut scaled = wet;
+        for (width, height) in [(256, 144), (1280, 720), (2560, 1440), (3840, 2160)] {
+            scaled.desc.Width = width;
+            scaled.desc.Height = height;
+            assert_eq!(scaled.private_for_beer(true), width >= 512 && height >= 288);
+        }
+        let shadow = member(DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        assert!(!shadow.private_for_beer(true));
+        let mut scalar = member(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        assert!(!scalar.private_for_beer(true));
+        scalar.desc.Width = 1;
+        scalar.desc.Height = 1;
+        assert!(scalar.private_for_beer(true));
     }
 
     #[test]

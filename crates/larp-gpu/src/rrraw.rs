@@ -7,6 +7,7 @@ pub(crate) mod layers;
 pub mod state;
 
 pub use state::{ArmReport, TitleMode, arm, armed, frame_token, issue_token, requested, wanted};
+pub use crate::poolheap::reflection_allocation;
 
 use crate::descriptor::View;
 use crate::host::HostList;
@@ -204,7 +205,16 @@ impl Bound {
 pub(super) const SHARED_BINDING: &str = "a raw reflection binding lies in shared pool memory";
 
 pub(super) fn require_own(copy: &HostTexture) -> Result<(), &'static str> {
-    if copy.pooled() { Err(SHARED_BINDING) } else { Ok(()) }
+    if !copy.pooled() {
+        return Ok(());
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        let desc = unsafe { copy.texture.GetDesc() };
+        tracing::warn!("LARP_RR_RAW_SHARED_BINDING width={} height={} format={} flags={}",
+            desc.Width, desc.Height, desc.Format.0, desc.Flags.0);
+    });
+    Err(SHARED_BINDING)
 }
 
 fn bound(lookup: Lookup<'_>, slot: Slot) -> Option<Bound> {
@@ -400,10 +410,22 @@ fn snapshot_water_bias(list: &HostList, source: energy::BufferSlice<'_>) -> Opti
         D3D12_RESOURCE_STATE_COMMON,
     ).ok()?;
     crate::barriers::flush(list);
-    crate::barriers::card_copy_before(list, Some(source.resource), &buffer, false);
+    // A copy-only source cannot participate in a UAV barrier. Keep the full
+    // shader-writer scope for GPU-writable sources, and order copies otherwise.
+    use crate::barriers::{Buffer, SYNC_COPY, ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, record_buffers};
+    // SAFETY: validate_slice checked this live buffer above.
+    let has_uav = unsafe { source.resource.GetDesc() }.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    let writer = has_uav.then_some(source.resource);
+    if !has_uav {
+        record_buffers(list, &[Buffer::whole([SYNC_COPY; 2], [ACCESS_COPY_DEST, ACCESS_COPY_SOURCE], source.resource)]);
+    }
+    crate::barriers::card_copy_before(list, writer, &buffer, false);
     // SAFETY: the validated source range and the dedicated destination are kept by the list.
     unsafe { list.list.CopyBufferRegion(&buffer, 0, source.resource, source.offset, size) };
-    crate::barriers::card_copy_after(list, Some(source.resource), &buffer);
+    crate::barriers::card_copy_after(list, writer, &buffer);
+    if !has_uav {
+        record_buffers(list, &[Buffer::whole([SYNC_COPY; 2], [ACCESS_COPY_SOURCE, ACCESS_COPY_DEST], source.resource)]);
+    }
     list.mark_work();
     list.keep(source.resource);
     list.keep(&buffer);
@@ -1672,11 +1694,16 @@ mod tests {
 
     #[test]
     fn rrraw_gpu_water_bias_uses_a_dedicated_snapshot() {
+        check_water_bias_snapshot(D3D12_RESOURCE_FLAG_NONE);
+        check_water_bias_snapshot(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    }
+
+    fn check_water_bias_snapshot(flags: D3D12_RESOURCE_FLAGS) {
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
         let size = surfaces::BIAS_BYTES as u64;
         let source = hit::make_buffer(
-            &host.device, size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
+            &host.device, size, D3D12_HEAP_TYPE_DEFAULT, flags,
             D3D12_RESOURCE_STATE_COMMON,
         ).unwrap();
         let (upload, mapped) = host.upload_buffer(crate::hostmem::Pool::Bind, size).unwrap();
