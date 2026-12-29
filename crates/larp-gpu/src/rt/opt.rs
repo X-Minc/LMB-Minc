@@ -197,6 +197,49 @@ impl Memo {
     }
 }
 
+// Small per-thread front cache of exactly the same device shape keys as MEMO.
+// No geometry contents, addresses, GPU resources or update results are cached.
+#[derive(Default)]
+struct RecentSizes {
+    slots: [(Vec<u64>, [u64; 3]); 4],
+    next: usize,
+}
+impl RecentSizes {
+    fn get(&self, key: &[u64]) -> Option<[u64; 3]> {
+        if key.is_empty() || key.len() > 34 { return None; }
+        self.slots.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+    }
+    fn put(&mut self, key: &[u64], answer: [u64; 3]) {
+        if key.is_empty() || key.len() > 34 || answer[0] == 0 { return; }
+        let (k, v) = &mut self.slots[self.next];
+        k.clear();
+        k.extend_from_slice(key);
+        *v = answer;
+        self.next = (self.next + 1) % self.slots.len();
+    }
+}
+
+fn local_memo() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_RT_LOCAL_MEMO").as_deref() == Ok("1"))
+}
+
+thread_local! {
+    static RECENT: std::cell::RefCell<RecentSizes> = Default::default();
+}
+
+#[test]
+fn driving_recent_rt_sizes_use_exact_bounded_keys() {
+    let mut r = RecentSizes::default();
+    r.put(&[1, 2], [1024, 512, 256]);
+    assert_eq!(r.get(&[1, 2]), Some([1024, 512, 256]));
+    assert_eq!(r.get(&[1, 3]), None);
+    r.put(&[8; 35], [1; 3]);
+    assert!(r.get(&[8; 35]).is_none());
+    for i in 0..4 { r.put(&[2, i], [2; 3]); }
+    assert!(r.get(&[1, 2]).is_none());
+}
+
 static MEMO: Mutex<Option<Memo>> = Mutex::new(None);
 static MEMO_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
@@ -244,7 +287,15 @@ pub(super) fn prebuild_known(
         if !key_into(&mut k, inputs, geometries) {
             return (None, Pending::Nothing);
         }
-        match MEMO.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.get(&k)) {
+        let local = local_memo() && k.len() <= 34;
+        if local && let Some(answer) = RECENT.with(|m| m.borrow().get(&k)) {
+            return (Some(answer), Pending::Nothing);
+        }
+        let result = MEMO.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.get(&k));
+        if local && let Some(answer) = result {
+            RECENT.with(|m| m.borrow_mut().put(&k, answer));
+        }
+        match result {
             Some(known) => (Some(known), Pending::Nothing),
             None => (None, Pending::Keep),
         }
@@ -267,6 +318,7 @@ pub(super) fn prebuild_asked(info: &D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREB
     }
     let misses = MEMO_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
     let evicted = KEY.with(|k| {
+        if local_memo() { RECENT.with(|m| m.borrow_mut().put(&k.borrow(), info_words(info))); }
         MEMO.lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(|| Memo::new(MEMO_MOST))

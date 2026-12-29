@@ -1096,6 +1096,36 @@ impl Drop for SubmitPhaseGuard {
     }
 }
 
+// Only scratch arrays local to submission recording. No GPU-visible data escapes in the cache.
+#[derive(Default)]
+struct SubmitScratch {
+    firsts: Vec<usize>,
+    groups: Vec<usize>,
+    ends: Vec<usize>,
+    objects: std::collections::HashSet<*const crate::bufobj::Object>,
+}
+
+impl SubmitScratch {
+    fn recycle(&mut self) {
+        for v in [&mut self.firsts, &mut self.groups, &mut self.ends] {
+            if v.capacity() > 4096 { *v = Vec::new(); } else { v.clear(); }
+        }
+        if self.objects.capacity() > 4096 { self.objects = Default::default(); } else { self.objects.clear(); }
+    }
+}
+
+#[test]
+fn driving_submit_storage_clears_ids_and_bounds_capacity() {
+    let mut s = SubmitScratch::default();
+    s.groups.push(1);
+    s.firsts.reserve(5000);
+    s.objects.insert(std::ptr::null());
+    s.recycle();
+    assert!(s.objects.is_empty() && s.groups.is_empty());
+    assert_eq!(s.firsts.capacity(), 0);
+    assert!(s.groups.capacity() > 0);
+}
+
 struct FlightSubmitGuard {
     active: bool,
     start_qpc: u64,
@@ -1150,6 +1180,8 @@ pub(crate) mod perf_trace {
     pub(super) struct Window {
         gaps: Vec<u32>,
         worst: [u64; 5],
+        upload_prev: u64,
+        upload_peak: u64,
         previous: Option<[u64; 4]>,
         seq: u64,
     }
@@ -1165,6 +1197,11 @@ pub(crate) mod perf_trace {
     }
 
     impl Window {
+        pub(super) fn upload(&mut self, bytes: u64) {
+            self.upload_peak = self.upload_peak.max(bytes.saturating_sub(self.upload_prev));
+            self.upload_prev = bytes;
+        }
+
         pub(super) fn frame(&mut self, gap: u32, draws: u64, wait: u64, pso: u64, fg: u32) {
             if gap == 0 {
                 return;
@@ -1203,12 +1240,15 @@ pub(crate) mod perf_trace {
             let (used, budget, shared) = mem.map_or((-1, -1, -1), |m| {
                 ((m.used >> 20) as i64, (m.budget >> 20) as i64, (m.non_local[1] >> 20) as i64)
             });
+            let upload_peak_mb = std::mem::take(&mut self.upload_peak) as f64 / 1e6;
+            self.upload_prev = 0;
+            crate::rrperf::report(self.seq);
             let fps = frames / elapsed.as_secs_f64();
             let (sent, done) = super::submissions();
             let pending = sent.saturating_sub(done);
             tracing::info!(target: "larp_gpu::perf",
                 "V9 perf seq={} frames={frames:.0} window_ms={:.1} fps={fps:.2} gaps={gaps} p50_us={p50} p95_us={p95} p99_us={p99} max_us={max} ge40ms={ge40} ge50ms={ge50} \
-                 draws_avg={draws:.1} prep_ms_avg={cpu:.3} gpu_wait_ms_avg={wait:.3} upload_mb_avg={upload:.3} pending={pending} \
+                 draws_avg={draws:.1} prep_ms_avg={cpu:.3} gpu_wait_ms_avg={wait:.3} upload_mb_avg={upload:.3} upload_peak_mb={upload_peak_mb:.3} pending={pending} \
                  delta_valid={} rt_builds={builds} rt_updates={updates} tex_made={made} pso_wait_us={pso} \
                  used_mib={used} budget_mib={budget} shared_mib={shared} low1_fps={low1:.2} worst_draws={worst_draws} worst_wait_us={worst_wait} worst_pso_us={worst_pso} worst_fg_code={fg}",
                 self.seq, elapsed.as_secs_f64() * 1000.0, counts.is_some());
@@ -1219,6 +1259,8 @@ pub(crate) mod perf_trace {
     fn v9_perf_window_tracks_same_frame_and_exact_boundaries() {
         let mut w = Window::default();
         assert_eq!(w.summarize(), [0; 5]);
+        for n in [2, 7, 8] { w.upload(n); }
+        assert_eq!(w.upload_peak, 5);
         for t in [0, 33_334, 50_000, 39_999, 40_000] {
             w.frame(t, u64::from(t) + 1, 2, 3, 4);
         }
@@ -1402,6 +1444,11 @@ mod adaptive_memory {
     #[derive(Default)]
     struct Monitor {
         previous_shared: Option<u64>,
+        pool: u8,
+        last_scan: Option<(u64, u64)>,
+        empty_scans: u8,
+        deferred: u8,
+        skip_round: u8,
         streak: u8,
         level: u8,
         cooldown: u8,
@@ -1409,6 +1456,26 @@ mod adaptive_memory {
     }
 
     impl Monitor {
+        fn skip_empty_scan(&mut self, level: u8, budget: u64, epoch: u64, urgent: bool) -> bool {
+            let prior = self.last_scan.replace((budget, epoch));
+            if urgent || level != 1 || prior.is_none_or(|(old, e)| budget < old || epoch != e) {
+                self.empty_scans = 0;
+                self.deferred = 0;
+                self.skip_round = 0;
+            }
+            if self.deferred != 0 {
+                self.deferred -= 1;
+                return true;
+            }
+            if self.empty_scans >= 2 {
+                self.deferred = self.skip_round;
+                self.skip_round = (self.skip_round + 1).min(3);
+                self.empty_scans = 0;
+                return true;
+            }
+            false
+        }
+
         // Sampled by the existing one-second sweep. Shared memory growth alone
         // is not evidence of paging, especially on integrated adapters.
         fn sample(&mut self, mode: Mode, budget: u64, used: u64, shared: u64) -> u8 {
@@ -1419,8 +1486,7 @@ mod adaptive_memory {
             let start = match mode {
                 Mode::Conservative => 80,
                 Mode::Performance => 93,
-                Mode::Auto if budget < 10 << 30 => 85,
-                Mode::Auto if budget >= 16 << 30 => 92,
+                Mode::Auto => 80,
                 _ => 88,
             };
             let pct = used.saturating_mul(100) / budget;
@@ -1438,6 +1504,15 @@ mod adaptive_memory {
                 return 0;
             }
             self.streak = self.streak.saturating_add(1);
+            if mode == Mode::Auto {
+                let next = if pct >= 95 || (surge && pct >= 90) { 3 }
+                    else if pct >= 90 || (self.level >= 2 && pct >= 88) { 2 } else { 1 };
+                if next < 3 && self.streak < 2 { return 0; }
+                if next <= self.level && self.cooldown > 0 { return 0; }
+                self.level = next;
+                self.cooldown = match next { 1 => 8, 2 => 3, _ => 1 };
+                return next;
+            }
             let urgent = pct >= 97 || (surge && pct >= 90);
             let next = if urgent { 2 } else { 1 };
             if !urgent && self.streak < 2 {
@@ -1464,22 +1539,44 @@ mod adaptive_memory {
         let Some(mem) = crate::cardmem::figures_readonly(true) else {
             return;
         };
-        let (level, report) = {
+        static BACKOFF: OnceLock<bool> = OnceLock::new();
+        let backoff = *BACKOFF.get_or_init(|| std::env::var("LARP_TRIM_BACKOFF").as_deref() == Ok("1"));
+        let (level, report, skip, pool) = {
             let mut state = STATE
                 .get_or_init(Default::default)
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let level = state.sample(mode, mem.budget, mem.used, mem.non_local[1]);
-            (level, mem.budget != 0 && state.ticks % 30 == 1)
+            let skip = backoff && level != 0 && (mode != Mode::Auto || state.pool != 2) && state.skip_empty_scan(
+                level, mem.budget, crate::heaps::empty_epoch(), mem.used >= mem.target());
+            // Only one pool per second in automatic mode. Emergency reclamation
+            // on allocation failure is independent of this maintenance sweep.
+            let pool = (mode == Mode::Auto).then_some(state.pool);
+            if level != 0 { state.pool = (state.pool + 1) % 3; }
+            (level, mem.budget != 0 && state.ticks % 30 == 1, skip, pool)
         };
-        let mut bytes = 0u64;
+        let (mut texture, mut heaps, mut small) = (0u64, 0u64, 0u64);
+        let start = crate::driving::enabled().then(std::time::Instant::now);
         if level != 0 {
             let keep = usize::from(level == 1);
             let reserve = if level == 1 { mem.reserve() / 2 } else { 0 };
-            bytes = crate::texheap::drain_spare(reserve);
-            bytes = bytes.saturating_add(crate::heaps::drain_empty_card_heaps(keep));
-            crate::card_pool::trim(keep);
+            if !skip || crate::texheap::empty_bytes() > reserve {
+                if pool.is_none_or(|p| p == 0) {
+                    let limit = match level { 1 => 64, 2 => 128, _ => 256 };
+                    let floor = if pool.is_some() { crate::texheap::empty_bytes().saturating_sub(limit << 20) } else { 0 };
+                    texture = crate::texheap::drain_spare(reserve.max(floor));
+                }
+                if pool.is_none_or(|p| p == 1) { heaps = crate::heaps::drain_empty_card_heaps(keep); }
+                if backoff && pool != Some(2) {
+                    let mut state = STATE.get().unwrap().lock().unwrap_or_else(|e| e.into_inner());
+                    state.empty_scans = if texture | heaps == 0 && level == 1 {
+                        state.empty_scans.saturating_add(1)
+                    } else { state.skip_round = 0; 0 };
+                }
+            }
+            if pool.is_none_or(|p| p == 2) { small = crate::card_pool::trim_counted(keep); }
         }
+        let bytes = texture.saturating_add(heaps).saturating_add(small);
         if report || level != 0 {
             tracing::info!(
                 ?mode,
@@ -1488,9 +1585,31 @@ mod adaptive_memory {
                 budget_mib = mem.budget >> 20,
                 shared_mib = mem.non_local[1] >> 20,
                 empty_heap_mib = bytes >> 20,
+                texture_bytes = texture, card_bytes = heaps, small_bytes = small,
+                trim_us = start.map_or(0, |t| t.elapsed().as_micros() as u64),
                 "adaptive memory"
             );
         }
+    }
+
+    #[test]
+    fn driving_backoff_bypasses_pressure_epoch_and_budget_changes() {
+        let mut m = Monitor::default();
+        m.last_scan = Some((8000, 7));
+        for (budget, epoch, urgent, skip) in [(8000, 7, false, true), (7999, 7, false, false),
+            (7999, 8, false, false), (7999, 8, true, false)] {
+            m.empty_scans = 2;
+            assert_eq!(m.skip_empty_scan(1, budget, epoch, urgent), skip);
+            assert!(!m.skip_empty_scan(1, budget, epoch, urgent));
+        }
+    }
+
+    #[test]
+    fn driving_new_heaps_end_deferred_scan() {
+        let mut m = Monitor { last_scan: Some((8000, 1)), deferred: 3, ..Default::default() };
+        assert!(m.skip_empty_scan(1, 8000, 1, false));
+        assert!(!m.skip_empty_scan(1, 8000, 2, false));
+        assert_eq!(m.deferred, 0);
     }
 
     #[test]
@@ -1515,7 +1634,7 @@ mod adaptive_memory {
             ("conservative", 80),
             ("balanced", 88),
             ("performance", 93),
-            ("auto", 85),
+            ("auto", 80),
         ] {
             let mut m = Monitor::default();
             let mode = Mode::parse(s);
@@ -1528,10 +1647,11 @@ mod adaptive_memory {
         assert_eq!(m.sample(Mode::Off, 100, 110, 0), 0);
         assert_eq!(m.sample(Mode::Auto, 100, 60, 0), 0);
         assert_eq!(m.sample(Mode::Auto, 100, 60, 256 << 20), 0);
-        assert_eq!(m.sample(Mode::Auto, 100, 91, 512 << 20), 2);
+        assert_eq!(m.sample(Mode::Auto, 100, 91, 512 << 20), 3);
         assert_eq!(m.sample(Mode::parse("OFF"), 100, 110, 0), 0);
-        for _ in 0..3 {
-            assert_eq!(m.sample(Mode::Auto, 20 << 30, 18 << 30, 0), 0);
+        let mut m = Monitor::default();
+        for (pct, expected) in [(79,0),(80,0),(80,1),(90,2),(95,3),(78,0)] {
+            assert_eq!(m.sample(Mode::Auto, 100, pct, 0), expected);
         }
     }
 }
@@ -1573,7 +1693,7 @@ fn sweep() {
         now: std::time::Instant::now(),
         ttl: crate::heaps::idle_pool_ttl(),
     }.enqueue();
-    crate::rt::trim_spare_slabs();
+    crate::rt::routine_trim_spare_slabs();
     crate::rt::prune_obsolete_live();
     crate::heaps::trim_idle();
     crate::ownedslab::sweep();
@@ -2677,6 +2797,26 @@ fn card_clock_line(frames: f64, ms: f64) -> Option<f64> {
 /// card's memory as the system counts it for this process
 /// ([`Host::video_memory_groups`]), in the words of the memory account's
 /// line (`crate::hostmem`).
+static LOCAL_PEAK: AtomicU64 = AtomicU64::new(0);
+static MIN_REMAINING: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_BUDGET: AtomicU64 = AtomicU64::new(0);
+
+static WORLD_US: AtomicU64 = AtomicU64::new(0);
+static WORLD_RENDER: AtomicU64 = AtomicU64::new(0);
+static WORLD_SAMPLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WORLD_PEAK: AtomicU64 = AtomicU64::new(0);
+
+fn memory_summary() {
+    let budget = LAST_BUDGET.load(Ordering::Relaxed);
+    let headroom = MIN_REMAINING.load(Ordering::Relaxed);
+    let render = WORLD_RENDER.load(Ordering::Relaxed);
+    if budget > 0 && headroom != u64::MAX {
+        tracing::info!(target: "larp_gpu::perf", "V9 memory peak_mib={} budget_mib={} headroom_mib={} world_ms={} world_peak_mib={} rw={} rh={}",
+            LOCAL_PEAK.load(Ordering::Relaxed) >> 20, budget >> 20, headroom >> 20,
+            WORLD_US.load(Ordering::Relaxed)/1000, WORLD_PEAK.load(Ordering::Relaxed)>>20, render>>32, render as u32);
+    }
+}
+
 fn card_memory_line([own, shared]: [[u64; 4]; 2]) -> String {
     format!(
         "  card memory, the system's count: the card's own in use {} MB of a budget of {} MB, the PC's shared with the \
@@ -3011,6 +3151,8 @@ fn host_init() -> Option<&'static Host> {
             }
             Err(e) => {
                 larp_shader::emit::sites::set_host_rt(false, false, false);
+                #[cfg(test)]
+                eprintln!("D3D12 host initialization failed: {e:?}");
                 tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
                 None
             }
@@ -15836,8 +15978,19 @@ impl Host {
         let mut gfx_batch: Vec<Option<ID3D12CommandList>> = Vec::new();
         let mut pending_mips_sent: Vec<u64> = Vec::new();
         let mut lists = Vec::with_capacity(2 * runs.len() + 1);
-        let mut firsts = Vec::with_capacity(runs.len());
-        let mut groups_of = Vec::with_capacity(runs.len());
+        static REUSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let reuse = *REUSE.get_or_init(|| std::env::var("LARP_SUBMIT_REUSE").as_deref() == Ok("1"));
+        let SubmitScratch { mut firsts, groups: mut groups_of, mut ends, objects: mut sent_objects } =
+            if reuse { SUBMIT_SCRATCH.with(|s| s.take()) } else { SubmitScratch::default() };
+        firsts.reserve(runs.len());
+        groups_of.reserve(runs.len());
+        let recycle = |firsts, groups, ends, objects| {
+            if reuse {
+                let mut scratch = SubmitScratch { firsts, groups, ends, objects };
+                scratch.recycle();
+                SUBMIT_SCRATCH.with(|s| s.replace(scratch));
+            }
+        };
         self.object_send(this_submission, &mut gfx_batch);
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
@@ -15862,7 +16015,6 @@ impl Host {
         let mut noted = PreludeNotes::default();
         // Where groups of `lists` end ([`Host::send_groups`]), and per run
         // the group its list is in.
-        let mut ends: Vec<usize> = Vec::new();
         let mut budget_primes: Vec<&HostList> = Vec::new();
         let mut signalled_work = Vec::new();
         let mut t4_packets = Vec::new();
@@ -15904,7 +16056,7 @@ impl Host {
         // console's GPU reads them when the list runs.
         // Each object goes up once a submission however many of its lists used it: every
         // upload lands ahead of all of them and reads the same title memory.
-        let mut sent_objects = std::collections::HashSet::new();
+
         Self::send_open_buffer_objects(runs, &mut sent_objects);
         self.send_submission_buffers(stages, this_submission, queue);
         stages.to(crate::submitzones::Place::CardBefore);
@@ -16000,7 +16152,11 @@ impl Host {
             let mut backs: Vec<(usize, usize)> = Vec::new();
             let mut writes: Vec<(usize, crate::queue::Written, usize, u64)> = Vec::new();
             Self::collect_flight_writes(runs, &groups_of, &marks, fence, &mut closed, &mut backs, &mut writes);
-            SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
+            recycle(firsts, groups_of, ends, sent_objects);
+            let preparation = (prepared - started).saturating_sub(settled).as_micros() as u64;
+            SUBMISSION_US[0].fetch_add(preparation, Ordering::Relaxed);
+            crate::driving::prepared(preparation);
+            crate::driving::signal(queue, fence);
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock, before);
@@ -16043,7 +16199,7 @@ impl Host {
         if let Some(flicker) = flicker {
             flicker.sent();
         }
-        let _ = &firsts;
+        recycle(firsts, groups_of, ends, sent_objects);
         // With the relay: nothing is in the air now, so no fetch still to
         // be merged is older than the sends to card copies so far, and
         // their notes can go.
@@ -16129,7 +16285,10 @@ impl Host {
         FINISHED.store(this_submission, Ordering::Release);
         let gpu = prepared.elapsed();
         let gpu_us = gpu.as_micros() as u64;
-        SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
+        let preparation = (prepared - started).as_micros() as u64;
+        SUBMISSION_US[0].fetch_add(preparation, Ordering::Relaxed);
+        crate::driving::prepared(preparation);
+        crate::driving::signal(queue, submitted[queue]);
         SUBMISSION_US[1].fetch_add(gpu_us, Ordering::Relaxed);
         TOTAL_SUBMISSION_GPU_WAIT_US.fetch_add(gpu_us, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
@@ -20612,6 +20771,7 @@ struct Gathered {
 
 // Reuse the submitting thread's `Batch` capacity across submissions.
 thread_local! {
+    static SUBMIT_SCRATCH: std::cell::RefCell<SubmitScratch> = std::cell::RefCell::new(SubmitScratch::default());
     static BATCH_POOL: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
 }
 
@@ -22039,11 +22199,13 @@ type PresentPlane<'a> = (&'a crate::resource::HostTexture, DXGI_FORMAT, u32, u32
 
 impl Drop for Presenter {
     fn drop(&mut self) {
+        self.menu_rate.clear();
         crate::mv_flicker::flush_shutdown();
     }
 }
 
 struct Presenter {
+    menu_rate: crate::frame::menu::Tracker,
     swap_chain: IDXGISwapChain3,
     /// Dedicated present queue bound to THIS swap chain instance (`None` when
     /// owned by `GRAPHICS` or a Streamline / Skodar / XeSS proxy).
@@ -22245,6 +22407,19 @@ impl Meter {
         if frame_draws >= 500 && !WORLD_ENTERED.load(Ordering::Relaxed) {
             WORLD_ENTERED.store(true, Ordering::Release);
         }
+        let playing = frame_draws >= 500 && gameplay_ready() && !crate::frame::world_map()
+            && !crate::qa_remote::native_pause_menu() && !crate::overlay::ingame::on_loading_screen();
+        WORLD_SAMPLE.store(playing, Ordering::Relaxed);
+        if playing {
+            WORLD_US.fetch_add(u64::from(interval_us.min(250_000)), Ordering::Relaxed);
+            if let Some(([w,h], _)) = crate::dlss::live_sizes() {
+                let size = (u64::from(w)<<32) | u64::from(h);
+                let old = WORLD_RENDER.load(Ordering::Relaxed);
+                if old != size && old != u64::MAX {
+                    WORLD_RENDER.store(if old == 0 { size } else { u64::MAX }, Ordering::Relaxed);
+                }
+            }
+        }
         bench_frame_v4::publish_frame(total_drawn, frame_draws, interval_us);
         crate::qa_remote::publish_frame(now, hwnd.0 as usize as u64, frame_draws, interval_us);
         if larp_core::phase::enabled() {
@@ -22257,21 +22432,23 @@ impl Meter {
         let fg_state = if crate::slfg::live() {
             crate::slfg::flight_fg_state()
         } else if crate::xefg::presents() {
-            larp_core::flight::encode_fg_state(3, true, 1, true, 0)
+            crate::xefg::flight_state()
         } else if crate::dlssfg::asked_count() > 0 {
             larp_core::flight::encode_fg_state(2, true, crate::dlssfg::asked_count().min(15) as u8, true, 0)
         } else {
             0
         };
-        larp_core::flight::on_present_end(now, frame_draws, pso_delta, rt_delta, fg_state);
+        let flight = larp_core::flight::on_present_end(now, frame_draws, pso_delta, rt_delta, fg_state);
         {
             static PREV_SUB_GPU_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             static PREV_CARD_IDLE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let wait_now = TOTAL_SUBMISSION_GPU_WAIT_US.load(Ordering::Relaxed);
             let wait_delta = wait_now.saturating_sub(PREV_SUB_GPU_WAIT_US.swap(wait_now, Ordering::Relaxed));
             if perf_trace::enabled() {
+                self.perf.upload(PREPARING[1].load(Ordering::Relaxed));
                 self.perf.frame(interval_us, frame_draws, wait_delta, pso_delta, fg_state);
             }
+            crate::driving::present(flight, wait_delta);
             reset_trace::end(interval_us, wait_delta, pso_delta, fg_state);
             let idle_now = TOTAL_CARD_IDLE_US.load(Ordering::Relaxed);
             let idle_delta = idle_now.saturating_sub(PREV_CARD_IDLE_US.swap(idle_now, Ordering::Relaxed));
@@ -22303,6 +22480,7 @@ impl Meter {
         if elapsed < std::time::Duration::from_secs(1) {
             return;
         }
+        crate::rt::report_slab_stats();
         self.report_second(hwnd, elapsed);
     }
 
@@ -24142,6 +24320,7 @@ mod meter_tests {
 impl Host {
     #[inline(never)]
     fn resize_presenter(&self, p: &mut Presenter, width: u32, height: u32, format: DXGI_FORMAT, frame: u64) -> Option<()> {
+        p.menu_rate.clear();
         // Presents sent ahead hold back buffers until they have run.
         settle_now(WHY_SYNC);
         if !drained(crate::dlssfg::before_resize(self, p.present_queue.as_deref(), false), frame, Some((width, height))) {
@@ -24288,7 +24467,7 @@ impl Host {
         if streamline || xefg {
             crate::dlssfg::flush_carried(self, &p.swap_chain);
         }
-        if !streamline
+        let native_present = !streamline
             && !xefg
             && crate::dlssfg::present(
                 self,
@@ -24302,8 +24481,8 @@ impl Host {
                 shots.now,
                 (shots.bundle_gen, shots.bundle_slot),
                 frame,
-            )
-        {
+            );
+        let result = if native_present {
             if crate::mini_pix::active() {
                 let render_wh = crate::dlss::live_sizes().map_or([own.0, own.1], |(r, _)| r);
                 let backend = crate::dlssfg::running().map_or_else(|| "dlssfg".to_owned(), |g| g.name().to_owned());
@@ -24320,9 +24499,16 @@ impl Host {
             crate::mini_pix::poll_auto_dump();
             present_vblanks(p.hwnd, true, explicit_sync_interval());
             p.meter.frame(p.hwnd);
-            return Some(false);
+            Some(false)
+        } else {
+            self.present_plain(p, shown, &over, frame, (whole, shots), (streamline, xefg))
+        };
+        if result.is_some() {
+            p.menu_rate.presented(p.hwnd.0 as usize, streamline, xefg);
+        } else {
+            p.menu_rate.clear();
         }
-        self.present_plain(p, shown, &over, frame, (whole, shots), (streamline, xefg))
+        result
     }
 
     #[inline(never)]
@@ -24879,6 +25065,7 @@ impl Host {
             );
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
+                menu_rate: Default::default(),
                 swap_chain,
                 present_queue,
                 width,
@@ -27388,6 +27575,7 @@ pub(crate) fn finish_meter_reports_then(summary: impl FnOnce()) {
         tracing::warn!("submit: completion reaper exceeded the shutdown budget");
     }
     METER_REPORTS.finish_then(METER_REPORT_FLUSH, summary);
+    memory_summary();
     crate::mv_flicker::flush_shutdown();
     crate::directslab::first_fill_line("shutdown");
     slow_submit::info_line();
@@ -27714,6 +27902,13 @@ impl MeterReport {
             return;
         }
         if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
+            let [budget, used, ..] = groups[0];
+            if budget != 0 && used != 0 {
+                LOCAL_PEAK.fetch_max(used, Ordering::Relaxed);
+                if WORLD_SAMPLE.load(Ordering::Relaxed) { WORLD_PEAK.fetch_max(used, Ordering::Relaxed); }
+                MIN_REMAINING.fetch_min(budget.saturating_sub(used), Ordering::Relaxed);
+                LAST_BUDGET.store(budget, Ordering::Relaxed);
+            }
             tracing::info!("{}", card_memory_line(groups));
         }
         crate::reflex::line();

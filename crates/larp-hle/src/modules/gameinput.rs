@@ -39,6 +39,7 @@ mod playstation;
 mod ps5_trigger;
 pub(super) mod script;
 mod sdl;
+mod routing;
 mod stats;
 mod touchpad;
 mod pad_camera;
@@ -579,6 +580,7 @@ trait Source: Send {
     /// The pad in host slot `slot`, `None` when the slot is empty.
     fn pad(&mut self, slot: usize) -> Option<PadState>;
     /// Identity of the connection sampled by the preceding `pad(slot)` call.
+    fn identity(&self, _: usize) -> Option<u64> { None }
     fn connection(&self, _: usize) -> PadConnection {
         PadConnection::Synthetic
     }
@@ -941,6 +943,7 @@ pub struct Hub {
     /// Apart from the state: XInput can be slow, and the title reads
     /// readings every frame.
     source: Mutex<Box<dyn Source>>,
+    route: Mutex<routing::Route>,
     /// Sets motor speeds on the host; taken by the rumble thread alone.
     rumbler: Mutex<Rumbler>,
     /// The motor levels the title asked for last on each pad and the rumble
@@ -980,6 +983,7 @@ impl Hub {
             rumbler: Mutex::new(source.rumbler()),
             rumble: [const { AtomicU64::new(0) }; PADS],
             source: Mutex::new(source),
+            route: Mutex::new(routing::Route::new()),
             state: Mutex::new(State {
                 mapped: true,
                 taps: Default::default(),
@@ -1060,6 +1064,8 @@ impl Hub {
                 connections[slot] = Some(source.connection(slot));
                 Some(pad)
             });
+            let ids = std::array::from_fn(|slot| source.identity(slot));
+            lock(&self.route).apply(&mut pads, &mut connections, ids);
             // `LARP_TRAINER=1`: publish host pad buttons to the trainer shared page and hold menu buttons while open.
             let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
             let held_by_trainer = menu_share::exchange(all_buttons);
@@ -1082,7 +1088,7 @@ impl Hub {
                 }
             });
             let grips = std::array::from_fn(|slot| {
-                if camera_bind == pad_camera::Bind::SteamGrip { source.grips(slot) } else { 0 }
+                if connections[slot].is_some() && camera_bind == pad_camera::Bind::SteamGrip { source.grips(slot) } else { 0 }
             });
             (pads, connections, keys, fingers, grips)
         };
@@ -1441,6 +1447,12 @@ impl State {
 /// SDL or XInput for standard pads, with native PlayStation HID and
 /// keyboard input available through either source.
 fn host() -> Box<dyn Source> {
+    let mode = routing::mode();
+    tracing::info!(?mode, "controller input policy");
+    if mode == routing::Mode::Xinput {
+        tracing::info!("host pads: XInput only");
+        return Box::new(host::Host::xinput_only());
+    }
     match sdl::start() {
         Ok(sdl) => sdl,
         Err(why) => {

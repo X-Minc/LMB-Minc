@@ -8,14 +8,13 @@
 
 use super::{
     ImportSummary, InstalledItem, ModKind, bin_dir, bin_mods, bin_plugins, bin_reshade_presets,
-    bin_scripts, bin_stream, ensure_mods_dirs, pe, remove_path_safe, root_mods, safe_name,
-    safe_rel_path, vise,
+    bin_scripts, bin_stream, pe, root_mods, safe_name, safe_rel_path, vise,
 };
 use crate::{atomic, clean, inside, no_link};
 use anyhow::{Context, Result, bail, ensure};
 use larp_settings::lmb_config::LmbConfig;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -121,6 +120,14 @@ pub fn ensure_reshade_addon_entry(root: &Path, addon_name: &str) -> Result<bool>
         return Ok(false);
     }
     let raw = fs::read_to_string(&ini)?;
+    let Some(out) = updated_addon_entry(&raw, addon_name) else {
+        return Ok(false);
+    };
+    atomic(&ini, out.as_bytes())?;
+    Ok(true)
+}
+
+fn updated_addon_entry(raw: &str, addon_name: &str) -> Option<String> {
     let mut lines: Vec<String> = raw.lines().map(ToOwned::to_owned).collect();
     let mut in_addon = false;
     let mut addon_header_idx: Option<usize> = None;
@@ -152,7 +159,7 @@ pub fn ensure_reshade_addon_entry(root: &Path, addon_name: &str) -> Result<bool>
             .filter(|s| !s.is_empty())
             .collect();
         if items.iter().any(|s| s.eq_ignore_ascii_case(addon_name)) {
-            return Ok(false);
+            return None;
         }
         items.push(addon_name.to_string());
         lines[idx] = format!("LoadFromDllMain={}", items.join(","));
@@ -168,8 +175,7 @@ pub fn ensure_reshade_addon_entry(root: &Path, addon_name: &str) -> Result<bool>
 
     let mut out = lines.join("\n");
     out.push('\n');
-    atomic(&ini, out.as_bytes())?;
-    Ok(true)
+    Some(out)
 }
 
 fn sanitize_slug(raw: &str) -> String {
@@ -215,60 +221,290 @@ fn check_duplicate_asi_elsewhere(root: &Path, asi_name: &str) -> Result<()> {
     Ok(())
 }
 
-struct RollbackGuard {
-    created: Vec<PathBuf>,
-    committed: bool,
+use super::transaction::{Transaction, digest};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    New,
+    Replace,
+    Identical,
 }
 
-impl RollbackGuard {
-    fn new() -> Self {
-        Self {
-            created: Vec::new(),
-            committed: false,
-        }
-    }
-    fn track(&mut self, p: PathBuf) {
-        self.created.push(p);
-    }
-    fn commit(mut self) {
-        self.committed = true;
-    }
+#[derive(Debug)]
+pub struct Target {
+    pub rel: PathBuf,
+    pub change: Change,
+    prior: Option<String>,
+    via_bundle: bool,
+    staged: Option<(PathBuf, String)>,
 }
 
-impl Drop for RollbackGuard {
-    fn drop(&mut self) {
-        if !self.committed {
-            for p in self.created.iter().rev() {
-                let _ = remove_path_safe(p);
+/// The selected files are frozen before confirmation. Nothing in a live mod
+/// directory is changed until the validated plan is committed.
+#[derive(Debug)]
+pub struct ImportPlan {
+    pub summary: ImportSummary,
+    pub files: Vec<Target>,
+    pub includes_reshade: bool,
+    root: PathBuf,
+    stage: tempfile::TempDir,
+    keys: BTreeSet<String>,
+    addons: Vec<String>,
+    bundle: Option<vise::Bundle>,
+    toggle_state: Vec<(PathBuf, bool)>,
+    vise_state: Vec<(PathBuf, Option<String>)>,
+}
+
+impl ImportPlan {
+    fn new(root: &Path) -> Result<Self> {
+        Ok(Self {
+            root: root.to_owned(),
+            includes_reshade: false,
+            stage: tempfile::Builder::new()
+                .prefix(".mod-stage-")
+                .tempdir_in(root)?,
+            keys: BTreeSet::new(),
+            files: vec![],
+            addons: vec![],
+            bundle: None,
+            toggle_state: vec![],
+            vise_state: vec![],
+            summary: ImportSummary::default(),
+        })
+    }
+
+    fn add(&mut self, rel: &Path, staged: Option<(PathBuf, String)>) -> Result<()> {
+        let rel = safe_rel_path(rel)?;
+        let key = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+        ensure!(
+            self.keys.insert(key),
+            "Duplicate destination: {}",
+            rel.display()
+        );
+        let prior = digest(&inside(&self.root, &rel)?)?;
+        let change = match (&prior, &staged) {
+            (None, _) => Change::New,
+            (Some(a), Some((_, b))) if a == b => Change::Identical,
+            _ => Change::Replace,
+        };
+        self.files.push(Target {
+            rel,
+            prior,
+            change,
+            staged,
+            via_bundle: false,
+        });
+        Ok(())
+    }
+
+    // Resolve after companion routing. A toggle moves the entry point, not its settings.
+    fn preserve_disabled(&mut self, summary: &mut ImportSummary) -> Result<()> {
+        for f in self.files.iter_mut().filter(|f| !f.via_bundle) {
+            let orig = f.rel.to_string_lossy().replace('\\', "/");
+            let key = orig.to_lowercase();
+            let ext = key.rsplit('.').next().unwrap_or_default();
+            let parts: Vec<_> = orig.split('/').collect();
+            ensure!(
+                !key.starts_with("bin/scripts/disabled/")
+                    && !key.starts_with("bin/plugins/.disabled/")
+                    && !key.starts_with("bin/mods/stream/.disabled/")
+                    && !key.starts_with("bin/reshade-presets/.disabled/")
+                    && !(key.starts_with("mods/") && key.ends_with(".disabled")),
+                "Reserved disabled destination: {orig}"
+            );
+            let (live, off, dest) = if key.starts_with("bin/mods/stream/") {
+                let live = Path::new("bin/mods/stream").join(parts[3]);
+                let base = Path::new("bin/mods/stream/.disabled");
+                (live, base.join(parts[3]), base.join(parts[3..].join("/")))
+            } else {
+                let off = if key.starts_with("bin/scripts/") && matches!(ext, "lua" | "luau") {
+                    Path::new("bin/scripts/disabled").join(parts[2..].join("/"))
+                } else if key.starts_with("bin/plugins/") && ext == "asi" {
+                    Path::new("bin/plugins/.disabled").join(parts[2..].join("/"))
+                } else if key.starts_with("bin/reshade-presets/") && ext == "ini" {
+                    Path::new("bin/reshade-presets/.disabled").join(parts[2..].join("/"))
+                } else if (key.starts_with("mods/") && matches!(ext, "dll" | "asi"))
+                    || (parts.len() == 2
+                        && key.starts_with("bin/")
+                        && matches!(ext, "addon" | "addon64"))
+                    || matches!(key.as_str(), "bin/dxgi.dll" | "bin/d3d12.dll")
+                {
+                    PathBuf::from(format!("{orig}.disabled"))
+                } else {
+                    continue;
+                };
+                (f.rel.clone(), off.clone(), off)
+            };
+            let disabled = inside(&self.root, &off)?.try_exists()?;
+            ensure!(
+                !disabled || !inside(&self.root, &live)?.try_exists()?,
+                "Both enabled and disabled copies exist: {orig}"
+            );
+            self.toggle_state.push((off, disabled));
+            if !disabled {
+                continue;
+            }
+            self.toggle_state.push((live, false));
+            let placed = dest.to_string_lossy().replace('\\', "/");
+            ensure!(
+                self.keys.insert(placed.to_lowercase()),
+                "Duplicate destination: {placed}"
+            );
+            f.prior = digest(&inside(&self.root, &dest)?)?;
+            f.change = match (&f.prior, &f.staged) {
+                (None, _) => Change::New,
+                (Some(a), Some((_, b))) if a == b => Change::Identical,
+                _ => Change::Replace,
+            };
+            f.rel = dest;
+            if matches!(ext, "addon" | "addon64") {
+                self.addons
+                    .retain(|v| !v.eq_ignore_ascii_case(parts.last().unwrap()));
+            }
+            for item in summary.installed.iter_mut().filter(|v| v.dest_rel == orig) {
+                item.dest_rel = placed.clone();
+                item.enabled = false;
+                summary.warnings.push(format!("Keeping disabled: {orig}"));
             }
         }
+        Ok(())
+    }
+
+    // Include generated ReShade.ini changes in the preview and conflict check.
+    fn stage_addon_config(&mut self) -> Result<()> {
+        if self.addons.is_empty() {
+            return Ok(());
+        }
+        let rel = Path::new("bin/ReShade.ini");
+        let ini = inside(&self.root, rel)?;
+        let index = self
+            .files
+            .iter()
+            .position(|f| f.rel.as_os_str().eq_ignore_ascii_case(rel.as_os_str()));
+        let source = if let Some(i) = index {
+            &self.files[i]
+                .staged
+                .as_ref()
+                .context("Duplicate ReShade configuration")?
+                .0
+        } else if ini.is_file() {
+            &ini
+        } else {
+            return Ok(());
+        };
+        no_link(source)?;
+        let mut contents = fs::read_to_string(source)?;
+        let original = format!("{:x}", Sha256::digest(contents.as_bytes()));
+        for addon in &self.addons {
+            if let Some(updated) = updated_addon_entry(&contents, addon) {
+                contents = updated;
+            }
+        }
+        let hash = format!("{:x}", Sha256::digest(contents.as_bytes()));
+        if hash == original {
+            return Ok(());
+        }
+        let staged = self.stage.path().join("addon-config");
+        fs::write(&staged, contents)?;
+        if let Some(i) = index {
+            let f = &mut self.files[i];
+            f.change = match &f.prior {
+                Some(h) if *h == hash => Change::Identical,
+                Some(_) => Change::Replace,
+                None => Change::New,
+            };
+            f.staged = Some((staged, hash));
+        } else {
+            self.add(rel, Some((staged, hash)))?;
+            ensure!(
+                self.files.last().unwrap().prior.as_ref() == Some(&original),
+                "Destination changed: ReShade.ini"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn install(mut self, cfg: &LmbConfig) -> Result<ImportSummary> {
+        let root = &self.root;
+        let (_, backup) = Transaction::run(root, |tx| {
+            for (rel, exists) in &self.toggle_state {
+                ensure!(
+                    inside(root, rel)?.try_exists()? == *exists,
+                    "Destination changed: {}",
+                    rel.display()
+                );
+            }
+            for (rel, prior) in &self.vise_state {
+                ensure!(
+                    digest(&inside(root, rel)?)? == *prior,
+                    "Destination changed: {}",
+                    rel.display()
+                );
+            }
+            if let Some(bundle) = &self.bundle {
+                ensure!(
+                    self.files
+                        .iter()
+                        .filter(|f| f.via_bundle)
+                        .map(|f| &f.rel)
+                        .eq(bundle.targets(root)?.iter()),
+                    "Destination changed: VISE"
+                );
+            }
+            for f in &self.files {
+                let dst = inside(root, &f.rel)?;
+                reject_if_inside_game_dir(&dst, cfg)?;
+                ensure!(
+                    digest(&dst)? == f.prior,
+                    "Destination changed: {}",
+                    f.rel.display()
+                );
+                if let Some((p, hash)) = &f.staged {
+                    ensure!(
+                        super::sha256_file_hex(p)? == *hash,
+                        "Staging file changed: {}",
+                        f.rel.display()
+                    );
+                }
+            }
+            for f in &self.files {
+                if !f.via_bundle
+                    && let Some((path, _)) = &f.staged
+                    && f.change != Change::Identical
+                {
+                    tx.write(&f.rel, &fs::read(path)?)?;
+                }
+            }
+            if let Some(bundle) = self.bundle.take() {
+                bundle.install(root, cfg, tx)?;
+            }
+            Ok(())
+        })?;
+        self.summary.backup = backup;
+        Ok(self.summary)
     }
 }
 
 fn write_routed_file(
-    root: &Path,
+    _root: &Path,
     rel_dest: &Path,
     bytes: &[u8],
-    guard: &mut RollbackGuard,
+    guard: &mut ImportPlan,
 ) -> Result<String> {
-    let clean_rel = safe_rel_path(rel_dest)?;
-    let dst = inside(root, &clean_rel)?;
-    let existed = dst.try_exists()?;
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
-        no_link(parent)?;
-    }
-    atomic(&dst, bytes)?;
-    if !existed {
-        guard.track(dst);
-    }
-    Ok(clean_rel.to_string_lossy().replace('\\', "/"))
+    let path = guard.stage.path().join(guard.files.len().to_string());
+    fs::write(&path, bytes)?;
+    guard.add(
+        rel_dest,
+        Some((path, format!("{:x}", Sha256::digest(bytes)))),
+    )?;
+    Ok(rel_dest.to_string_lossy().replace('\\', "/"))
 }
 
 fn route_dxgi_bytes(
     root: &Path,
     bytes: &[u8],
-    guard: &mut RollbackGuard,
+    guard: &mut ImportPlan,
     summary: &mut ImportSummary,
 ) -> Result<()> {
     let info = pe::validate_x64_dll_bytes(bytes)?;
@@ -276,7 +512,14 @@ fn route_dxgi_bytes(
     let d3d12_dst = inside(root, Path::new("bin/d3d12.dll"))?;
 
     if info.identity == pe::ProxyIdentity::ReShade {
-        if !dxgi_dst.try_exists()? || pe::is_reshade_dll(&dxgi_dst) {
+        guard.includes_reshade = true;
+        let dxgi_off = inside(root, Path::new("bin/dxgi.dll.disabled"))?;
+        let d3d12_off = inside(root, Path::new("bin/d3d12.dll.disabled"))?;
+        let alias = pe::is_reshade_dll(&d3d12_dst) || pe::is_reshade_dll(&d3d12_off);
+        if !alias
+            && (!dxgi_dst.try_exists()? || pe::is_reshade_dll(&dxgi_dst))
+            && (!dxgi_off.try_exists()? || pe::is_reshade_dll(&dxgi_off))
+        {
             let rel = write_routed_file(root, Path::new("bin/dxgi.dll"), bytes, guard)?;
             summary.installed.push(InstalledItem {
                 name: "dxgi.dll".into(),
@@ -289,7 +532,8 @@ fn route_dxgi_bytes(
         // bin/dxgi.dll is occupied by a non-ReShade proxy (e.g., OptiScaler):
         // install ReShade cleanly as safe alias `bin/d3d12.dll`!
         ensure!(
-            !d3d12_dst.try_exists()? || pe::is_reshade_dll(&d3d12_dst),
+            (!d3d12_dst.try_exists()? || pe::is_reshade_dll(&d3d12_dst))
+                && (!d3d12_off.try_exists()? || pe::is_reshade_dll(&d3d12_off)),
             "Both bin\\dxgi.dll and bin\\d3d12.dll are already occupied by other proxies"
         );
         let rel = write_routed_file(root, Path::new("bin/d3d12.dll"), bytes, guard)?;
@@ -308,7 +552,8 @@ fn route_dxgi_bytes(
 
     // Non-ReShade dxgi.dll (e.g., OptiScaler): refuse to silently overwrite an existing proxy
     ensure!(
-        !dxgi_dst.try_exists()?,
+        !dxgi_dst.try_exists()?
+            && !pe::is_reshade_dll(&inside(root, Path::new("bin/dxgi.dll.disabled"))?),
         "bin\\dxgi.dll already exists. Disable or move ReShade to d3d12.dll before installing another dxgi.dll proxy."
     );
     let rel = write_routed_file(root, Path::new("bin/dxgi.dll"), bytes, guard)?;
@@ -327,7 +572,7 @@ fn route_single_file_bytes(
     bytes: &[u8],
     vise_active: bool,
     from_multi_archive: bool,
-    guard: &mut RollbackGuard,
+    guard: &mut ImportPlan,
     summary: &mut ImportSummary,
 ) -> Result<Option<PathBuf>> {
     safe_name(file_name)?;
@@ -369,6 +614,7 @@ fn route_single_file_bytes(
             info.identity == pe::ProxyIdentity::ReShade,
             "Only PE-verified ReShade d3d12.dll proxies may be installed to bin\\d3d12.dll"
         );
+        guard.includes_reshade = true;
         let rel = write_routed_file(root, Path::new("bin/d3d12.dll"), bytes, guard)?;
         summary.installed.push(InstalledItem {
             name: "d3d12.dll".into(),
@@ -439,7 +685,7 @@ fn route_single_file_bytes(
             pe::validate_x64_dll_bytes(bytes)?;
             let dest_rel = PathBuf::from("bin").join(file_name);
             let rel = write_routed_file(root, &dest_rel, bytes, guard)?;
-            let _ = ensure_reshade_addon_entry(root, file_name);
+            guard.addons.push(file_name.to_owned());
             summary.installed.push(InstalledItem {
                 name: file_name.to_string(),
                 kind: ModKind::VisualAddon,
@@ -497,12 +743,51 @@ fn route_single_file_bytes(
     }
 }
 
+// Prefer an exact stem. Only infer a different name when the destination is unique.
+fn companion_dir(files: &[Target], name: &str) -> Result<Option<PathBuf>> {
+    let source = Path::new(name);
+    let stem = source.file_stem().context("Invalid companion filename")?;
+    let mut exact = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
+    for file in files {
+        let p = &file.rel;
+        if file.via_bundle {
+            continue;
+        }
+        let ext = p.extension().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(
+            ext.to_str(),
+            Some("lua" | "luau" | "asi" | "dll" | "addon" | "addon64")
+        ) {
+            continue;
+        }
+        let Some(dir) = p.parent() else { continue };
+        if p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem)) {
+            exact.insert(dir);
+        }
+        dirs.insert(dir);
+    }
+    if !exact.is_empty() {
+        dirs = exact;
+    } else if source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+    {
+        return Ok(None);
+    }
+    ensure!(
+        dirs.len() <= 1,
+        "Ambiguous configuration {name}. Place it in the matching mod folder."
+    );
+    Ok(dirs.first().map(|p| p.to_path_buf()))
+}
+
 fn route_structured_entries(
     root: &Path,
     pack_label: &str,
     entries: &[(PathBuf, Vec<u8>)],
     vise_active: bool,
-    guard: &mut RollbackGuard,
+    guard: &mut ImportPlan,
     summary: &mut ImportSummary,
 ) -> Result<()> {
     // 1. Optional single wrapper directory unwrap (skip if top dir is a known mod subtree)
@@ -537,7 +822,7 @@ fn route_structured_entries(
         None
     };
 
-    let mut normalized: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(entries.len());
+    let mut normalized: Vec<(PathBuf, &[u8])> = Vec::with_capacity(entries.len());
     for (rel, data) in entries {
         let mut cur = rel.as_path();
         if let Some(top) = &strip_top
@@ -551,7 +836,7 @@ fn route_structured_entries(
         if cur.as_os_str().is_empty() {
             continue;
         }
-        normalized.push((safe_rel_path(cur)?, data.clone()));
+        normalized.push((safe_rel_path(cur)?, data));
     }
 
     // Count loose stream assets to decide whether to group them in `bin/mods/stream/<pack-slug>/`
@@ -566,9 +851,8 @@ fn route_structured_entries(
         .count();
     let pack_slug = sanitize_slug(pack_label);
 
-    // First pass: route primary files and recognized subtrees, recording stem -> target dir for companions
-    let mut stem_dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
-    let mut deferred_companions: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let start = guard.files.len();
+    let mut deferred_companions: Vec<(PathBuf, &[u8])> = Vec::new();
     let mut stream_pack_added = false;
 
     for (rel, data) in &normalized {
@@ -756,15 +1040,10 @@ fn route_structured_entries(
                 continue;
             }
             if is_companion_ext(&ext) && !(ext == "ini" && is_reshade_preset_bytes(data)) {
-                deferred_companions.push((rel.clone(), data.clone()));
+                deferred_companions.push((rel.clone(), data));
                 continue;
             }
-            if let Some(dir) =
-                route_single_file_bytes(root, file_name, data, vise_active, true, guard, summary)?
-                && let Some(stem) = Path::new(file_name).file_stem().and_then(|s| s.to_str())
-            {
-                stem_dirs.insert(stem.to_ascii_lowercase(), dir);
-            }
+            route_single_file_bytes(root, file_name, data, vise_active, true, guard, summary)?;
             continue;
         }
 
@@ -784,24 +1063,28 @@ fn route_structured_entries(
                 });
                 stream_pack_added = true;
             }
+        } else if is_companion_ext(&ext) {
+            deferred_companions.push((rel.clone(), data));
+        } else {
+            summary
+                .warnings
+                .push(format!("Skipped unsupported file: {}", rel.display()));
         }
     }
 
-    // Co-place companion config files matching an installed mod stem
+    let end = guard.files.len();
     for (rel, data) in deferred_companions {
         let Some(name) = rel.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let stem = Path::new(name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if let Some(target_dir) = stem_dirs.get(&stem) {
-            let _ = write_routed_file(root, &target_dir.join(name), &data, guard)?;
+        if let Some(dir) = companion_dir(&guard.files[start..end], name)? {
+            write_routed_file(root, &dir.join(&rel), data, guard)?;
+        } else {
+            summary
+                .warnings
+                .push(format!("Skipped unmatched companion {name}"));
         }
     }
-
     Ok(())
 }
 
@@ -881,11 +1164,14 @@ fn read_folder_entries(
 
 /// Smart Auto-Router entry point for dropped or selected mod files, folders, and `.zip` archives.
 pub fn import_paths(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<ImportSummary> {
+    prepare_import(root, paths, cfg)?.install(cfg)
+}
+
+pub fn prepare_import(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<ImportPlan> {
     ensure!(!paths.is_empty(), "No files selected to import");
-    ensure_mods_dirs(root)?;
 
     let mut summary = ImportSummary::default();
-    let mut guard = RollbackGuard::new();
+    let mut guard = ImportPlan::new(root)?;
     let mut vise_active = vise_is_active(root);
 
     // Split standalone companion configs so they co-locate with sibling mods in the same drop batch
@@ -915,11 +1201,19 @@ pub fn import_paths(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<I
         primaries.push(p.clone());
     }
 
-    let mut stem_dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
-
+    // Resolve bundled VISE first, irrespective of the order in the file picker.
+    primaries.sort_by_cached_key(|p| {
+        !(p.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+            && vise::is_vise_bundle_zip(p))
+    });
     for p in &primaries {
         let md = fs::symlink_metadata(p)?;
         if md.is_dir() {
+            ensure!(
+                !root.canonicalize()?.starts_with(p.canonicalize()?),
+                "Cannot import the launcher directory or a parent folder"
+            );
             let label = p.file_name().and_then(|n| n.to_str()).unwrap_or("mod-pack");
             safe_name(label)?;
             let mut entries = Vec::new();
@@ -942,7 +1236,22 @@ pub fn import_paths(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<I
 
         if ext == "zip" {
             if vise::is_vise_bundle_zip(p) {
-                let res = vise::install_vise_from_zip(root, p, cfg)?;
+                ensure!(guard.bundle.is_none(), "Only one VISE bundle per import");
+                let res = vise::prepare_bundle(
+                    root,
+                    &crate::read(p, vise::MAX_VISE_ZIP_BYTES as u64)?,
+                    None,
+                )?;
+                for rel in res.targets(root)? {
+                    let path = res.staged_path(&rel)?;
+                    let hash = super::sha256_file_hex(&path)?;
+                    guard.add(&rel, Some((path, hash)))?;
+                    guard.files.last_mut().unwrap().via_bundle = true;
+                }
+                summary.warnings.push(
+                    "VISE manages loader settings and input compatibility during installation."
+                        .into(),
+                );
                 summary.vise_installed_version = Some(res.version.clone());
                 summary.installed.push(InstalledItem {
                     name: format!("VISE v{}", res.version),
@@ -950,6 +1259,18 @@ pub fn import_paths(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<I
                     dest_rel: "bin/xinput1_4.dll".into(),
                     enabled: true,
                 });
+                for rel in [
+                    "bin/vise.ini",
+                    "bin/vise-install-state.json",
+                    "bin/xinput1_4.dll.off",
+                    "bin/plugins/vise-mnk.asi",
+                    "bin/plugins/.disabled/vise-mnk.asi",
+                ] {
+                    guard
+                        .vise_state
+                        .push((rel.into(), digest(&inside(root, Path::new(rel))?)?));
+                }
+                guard.bundle = Some(res);
                 vise_active = true;
                 continue;
             }
@@ -967,7 +1288,7 @@ pub fn import_paths(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<I
         }
 
         let bytes = fs::read(p)?;
-        if let Some(dir) = route_single_file_bytes(
+        route_single_file_bytes(
             root,
             name,
             &bytes,
@@ -975,31 +1296,26 @@ pub fn import_paths(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<I
             false,
             &mut guard,
             &mut summary,
-        )? && let Some(stem) = Path::new(name).file_stem().and_then(|s| s.to_str())
-        {
-            stem_dirs.insert(stem.to_ascii_lowercase(), dir);
-        }
+        )?;
     }
 
-    // Co-place companion files from the same drop batch
+    let end = guard.files.len();
     for cp in &batch_companions {
         let name = cp
             .file_name()
             .and_then(|n| n.to_str())
             .context("Invalid companion filename")?;
         safe_name(name)?;
-        let stem = Path::new(name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if let Some(target_dir) = stem_dirs.get(&stem) {
-            let bytes = fs::read(cp)?;
-            write_routed_file(root, &target_dir.join(name), &bytes, &mut guard)?;
+        if let Some(dir) = companion_dir(&guard.files[..end], name)? {
+            write_routed_file(root, &dir.join(name), &fs::read(cp)?, &mut guard)?;
         } else if primaries.is_empty() {
             bail!(
                 "Standalone config file '{name}' must be dropped together with its mod (or be a ReShade preset .ini)"
             );
+        } else {
+            summary
+                .warnings
+                .push(format!("Skipped unmatched companion {name}"));
         }
     }
 
@@ -1011,14 +1327,196 @@ pub fn import_paths(root: &Path, paths: &[PathBuf], cfg: &LmbConfig) -> Result<I
         "No supported mod files found in the selected items"
     );
 
-    guard.commit();
-    Ok(summary)
+    guard.preserve_disabled(&mut summary)?;
+    guard.stage_addon_config()?;
+    if guard.bundle.is_some() {
+        summary.needs_vise_hint = false;
+    }
+    guard.summary = summary;
+    Ok(guard)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Cursor, Write};
+
+    #[test]
+    fn minc_transaction_restores_replaced_files_and_removes_created_files() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path();
+        fs::create_dir_all(root.join("bin/scripts"))?;
+        fs::write(root.join("bin/scripts/one.lua"), b"old")?;
+        let outcome: Result<_> = Transaction::run(root, |tx| -> Result<()> {
+            tx.write(Path::new("bin/scripts/one.lua"), b"new")?;
+            tx.write(Path::new("bin/scripts/extra/new.lua"), b"new")?;
+            bail!("late error")
+        });
+        assert!(outcome.is_err());
+        assert_eq!(fs::read(root.join("bin/scripts/one.lua"))?, b"old");
+        assert!(!root.join("bin/scripts/extra").exists());
+        let src = root.join("one.lua");
+        fs::write(&src, b"new")?;
+        let cfg = LmbConfig::default();
+        let prepare = || prepare_import(root, std::slice::from_ref(&src), &cfg);
+        let pending = prepare()?;
+        assert_eq!(pending.files[0].change, Change::Replace);
+        fs::write(root.join("bin/scripts/one.lua"), b"user")?;
+        assert!(pending.install(&cfg).is_err());
+        let applied = prepare()?.install(&cfg)?;
+        assert_eq!(
+            fs::read(applied.backup.unwrap().join("bin/scripts/one.lua"))?,
+            b"user"
+        );
+        assert_eq!(prepare()?.files[0].change, Change::Identical);
+        assert!(prepare_import(root, &[src.clone(), src], &cfg).is_err());
+        Ok(())
+    }
+    #[test]
+    fn minc_late_vise_failure_restores_foreign_proxy_and_script() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path();
+        let zip = root.join("vise.zip");
+        let cfg = LmbConfig::default();
+        fs::write(&zip, vise::build_synthetic_vise_zip("1.0", false))?;
+        fs::create_dir_all(root.join("bin/scripts"))?;
+        fs::write(root.join("bin/xinput1_4.dll"), b"foreign")?;
+        // Existing non-UTF8 INI fails the post-install settings update after proxy promotion.
+        fs::write(root.join("bin/vise.ini"), [0xff])?;
+        fs::write(root.join("bin/scripts/demo.lua"), b"old")?;
+        let script = root.join("demo.lua");
+        fs::write(&script, b"changed")?;
+        let plan = prepare_import(root, &[zip, script], &cfg)?;
+        assert!(plan.install(&cfg).is_err());
+        assert_eq!(fs::read(root.join("bin/xinput1_4.dll"))?, b"foreign");
+        assert_eq!(fs::read(root.join("bin/scripts/demo.lua"))?, b"old");
+        assert!(!root.join("bin/xinput1_4.dll.pre-vise.bak").exists());
+        assert!(!root.join("bin/vise_core.dll").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn minc_vise_preview_integrity_and_batch_failure() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path();
+        let zip = root.join("VISE.zip");
+        let cfg = LmbConfig::default();
+        fs::write(&zip, vise::build_synthetic_vise_zip("1.0", false))?;
+        let script = root.join("demo.lua");
+        fs::write(&script, b"changed")?;
+        fs::create_dir_all(root.join("bin/scripts"))?;
+        fs::write(root.join("bin/scripts/demo.lua"), b"old")?;
+        let bad = root.join("bad.rar");
+        fs::write(&bad, b"")?;
+        assert!(import_paths(root, &[script.clone(), bad], &cfg).is_err());
+        let plan = prepare_import(root, &[zip.clone(), script.clone()], &cfg)?;
+        let first = plan.files.iter().find(|f| f.via_bundle).unwrap();
+        fs::write(&first.staged.as_ref().unwrap().0, b"changed")?;
+        assert!(plan.install(&cfg).is_err());
+        assert_eq!(fs::read(root.join("bin/scripts/demo.lua"))?, b"old");
+        assert!(!root.join("bin/xinput1_4.dll").exists());
+        let installed = import_paths(root, &[zip, script], &cfg)?;
+        assert!(installed.vise_installed_version.is_some());
+        assert!(root.join("bin/xinput1_4.dll").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn minc_nested_script_and_companions() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().join("install");
+        let pack = d.path().join("pack");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(pack.join("scripts/inner"))?;
+        fs::write(pack.join("scripts/inner/demo.lua"), b"print(1)")?;
+        fs::write(pack.join("settings.cfg"), b"yes")?;
+        fs::create_dir_all(pack.join("config/inner"))?;
+        fs::write(pack.join("config/inner/a.toml"), b"a=2")?;
+        let cfg = LmbConfig::default();
+        let toml = d.path().join("options.toml");
+        fs::write(&toml, b"a=1")?;
+        let plan = prepare_import(&root, &[pack.clone(), toml], &cfg)?;
+        assert!(!root.join("bin").exists());
+        plan.install(&cfg)?;
+        assert_eq!(
+            fs::read(root.join("bin/scripts/inner/settings.cfg"))?,
+            b"yes"
+        );
+        assert_eq!(
+            fs::read(root.join("bin/scripts/inner/options.toml"))?,
+            b"a=1"
+        );
+        assert_eq!(
+            fs::read(root.join("bin/scripts/inner/config/inner/a.toml"))?,
+            b"a=2"
+        );
+        for enabled in [true, false] {
+            if !enabled {
+                fs::write(pack.join("scripts/inner/demo.lua"), b"print(2)")?;
+                let plan = prepare_import(&root, std::slice::from_ref(&pack), &cfg)?;
+                assert!(!plan.summary.installed[0].enabled);
+                assert!(plan.files.iter().any(|f| f.change == Change::Replace));
+                assert!(plan.install(&cfg)?.backup.is_some());
+                assert!(!root.join("bin/scripts/inner/demo.lua").exists());
+                assert_eq!(
+                    fs::read(root.join("bin/scripts/disabled/inner/demo.lua"))?,
+                    b"print(2)"
+                );
+            }
+            let inv = crate::mods::inventory::scan(&root, &cfg, None);
+            assert_eq!(inv.mods.len(), 1);
+            assert_eq!(inv.mods[0].enabled, enabled);
+            crate::mods::inventory::toggle_mod(&root, &inv.mods[0])?;
+        }
+        assert!(root.join("bin/scripts/inner/demo.lua").is_file());
+        fs::write(pack.join("scripts/other.lua"), b"")?;
+        assert!(prepare_import(&root, &[pack], &cfg).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn minc_disabled_updates_and_preview_races() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().join("install");
+        let cfg = LmbConfig::default();
+        fs::create_dir_all(root.join("bin"))?;
+        fs::write(root.join("bin/ReShade.ini"), b"[GENERAL]")?;
+        for (file, live, off) in [
+            ("x.asi", "bin/plugins/x.asi", "bin/plugins/.disabled/x.asi"),
+            ("x.dll", "mods/x.dll", "mods/x.dll.disabled"),
+            ("x.addon64", "bin/x.addon64", "bin/x.addon64.disabled"),
+        ] {
+            let src = d.path().join(file);
+            let bytes = pe::synthetic_pe(0x8664, true, b"v2");
+            fs::write(&src, &bytes)?;
+            let disabled = root.join(off);
+            fs::create_dir_all(disabled.parent().unwrap())?;
+            fs::write(&disabled, b"v1")?;
+            let stale = prepare_import(&root, std::slice::from_ref(&src), &cfg)?;
+            fs::rename(&disabled, root.join(live))?;
+            assert!(stale.install(&cfg).is_err());
+            fs::rename(root.join(live), &disabled)?;
+            let plan = prepare_import(&root, &[src], &cfg)?;
+            assert_eq!(plan.files.len(), 1);
+            assert!(!plan.summary.installed[0].enabled);
+            plan.install(&cfg)?;
+            assert!(!root.join(live).exists());
+            assert_eq!(fs::read(&disabled)?, bytes);
+            fs::write(root.join(live), b"twin")?;
+            assert!(prepare_import(&root, &[d.path().join(file)], &cfg).is_err());
+        }
+        let pack = d.path().join("pack");
+        fs::create_dir_all(pack.join("mods/stream/demo"))?;
+        fs::write(pack.join("mods/stream/demo/new.ytd"), b"new")?;
+        fs::create_dir_all(root.join("bin/mods/stream/.disabled/demo"))?;
+        import_paths(&root, &[pack], &cfg)?;
+        assert!(!root.join("bin/mods/stream/demo").exists());
+        assert!(
+            root.join("bin/mods/stream/.disabled/demo/new.ytd")
+                .is_file()
+        );
+        Ok(())
+    }
 
     #[test]
     fn router_handles_all_mod_types_and_companions() -> Result<()> {
@@ -1059,7 +1557,18 @@ mod tests {
         // 4. ReShade .addon64 -> bin/ + patches ReShade.ini [ADDON]
         let addon = drop_dir.join("hdr-larp.addon64");
         fs::write(&addon, pe::synthetic_pe(0x8664, true, b"renodx"))?;
-        import_paths(&root, &[addon], &cfg)?;
+        let preview = prepare_import(&root, std::slice::from_ref(&addon), &cfg)?;
+        assert!(
+            preview
+                .files
+                .iter()
+                .any(|f| f.rel == Path::new("bin/ReShade.ini") && f.change == Change::Replace)
+        );
+        preview.install(&cfg)?;
+        let again = prepare_import(&root, &[addon], &cfg)?;
+        assert_eq!(again.files.len(), 1);
+        assert_eq!(again.files[0].change, Change::Identical);
+        assert!(again.install(&cfg)?.backup.is_none());
         assert!(root.join("bin/hdr-larp.addon64").is_file());
         let rs_ini = fs::read_to_string(root.join("bin/ReShade.ini"))?;
         assert!(rs_ini.contains("[ADDON]"));

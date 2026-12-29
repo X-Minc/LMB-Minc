@@ -86,11 +86,12 @@ pub(crate) fn record_chain<'a>(
     let water = water
         .map(|water| water::plan(water, targets, render, camera))
         .transpose()?;
-    let reflector = glass.as_ref().map(|_| glass::output(render)).transpose()?;
-    let glass = glass
-        .zip(reflector.as_ref())
-        .map(|(glass, output)| glass::plan_into(glass, targets, render, camera, output))
-        .transpose()?;
+    let compact = glass.is_some() && motion.is_none() && glass::compact_enabled();
+    let reflector = if glass.is_some() && !compact { Some(glass::output(render)?) } else { None };
+    let glass = glass.map(|input| match reflector.as_ref() {
+        Some(output) => glass::plan_into(input, targets, render, camera, output),
+        None => glass::compact_plan(input, targets, render, camera),
+    }).transpose()?;
     let motion_out = motion
         .as_ref()
         .map(|_| specular_motion::output(render))
@@ -118,6 +119,7 @@ pub(crate) fn record_chain<'a>(
         })
         .transpose()?;
 
+    crate::cardzones::own(list, crate::rrperf::STAGES[1]);
     distance.record(list);
     record_layers(list, water, glass);
     if let Some(motion) = motion {
@@ -136,9 +138,11 @@ fn record_layers(
     glass: Option<glass::Plan<'_>>,
 ) {
     if let Some(water) = water {
+        crate::cardzones::own(list, crate::rrperf::STAGES[2]);
         water.record(list);
     }
     if let Some(glass) = glass {
+        crate::cardzones::own(list, crate::rrperf::STAGES[3]);
         glass.record(list);
     }
 }

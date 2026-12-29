@@ -6,10 +6,12 @@ use windows::Win32::Graphics::Direct3D12::*;
 use crate::barriers::{self, Buffer, ACCESS_COPY_SOURCE, ACCESS_INDIRECT_ARGUMENT, SYNC_COPY, SYNC_EXECUTE_INDIRECT};
 use crate::host::{HostList, host, transition};
 
-use super::{hit, state};
+use super::{scratch, state};
+#[cfg(test)]
+use super::hit;
 
 #[derive(Clone)]
-pub(crate) struct Count(ID3D12Resource);
+pub(crate) struct Count(std::sync::Arc<scratch::Lease>);
 
 impl Count {
     // The caller waits for the submission's fence before reading the allocated word.
@@ -17,9 +19,9 @@ impl Count {
         let range = D3D12_RANGE { Begin: 0, End: 4 };
         let mut mapped = std::ptr::null_mut();
         unsafe {
-            self.0.Map(0, Some(&range), Some(&mut mapped)).ok()?;
+            self.0.buffer.Map(0, Some(&range), Some(&mut mapped)).ok()?;
             let value = (!mapped.is_null()).then(|| mapped.cast::<u32>().read_unaligned() != 0);
-            self.0.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+            self.0.buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
             value
         }
     }
@@ -74,8 +76,9 @@ pub(crate) fn prepare(list: &HostList, source: &ID3D12Resource, offset: u64) -> 
         return Err("the raw indirect count range is invalid");
     }
     let copy_dest = D3D12_RESOURCE_STATE_COPY_DEST;
-    let predicate = hit::make_buffer(&host.device, 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, copy_dest)?;
-    let readback = hit::make_buffer(&host.device, 4, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, copy_dest)?;
+    let predicate = scratch::take(list, &host.device, scratch::Kind::Predicate)?.buffer.clone();
+    let count = scratch::take(list, &host.device, scratch::Kind::Readback)?;
+    let readback = count.buffer.clone();
     static ZERO: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
     let zero = ZERO.get_or_init(|| {
         let (buffer, mapped) = host.upload_buffer(crate::hostmem::Pool::Bind, 4)?;
@@ -105,10 +108,8 @@ pub(crate) fn prepare(list: &HostList, source: &ID3D12Resource, offset: u64) -> 
     );
     barriers::record_buffers(list, &[after]);
     list.keep(source);
-    list.keep(&predicate);
-    list.keep(&readback);
     list.mark_work();
-    Ok(Gate { predicate, count: Count(readback) })
+    Ok(Gate { predicate, count: Count(count) })
 }
 
 #[cfg(test)]

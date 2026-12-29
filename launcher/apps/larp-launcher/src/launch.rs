@@ -1,4 +1,5 @@
 use super::*;
+pub mod vram;
 use discover::Release;
 use larp_settings::{
     Value, legacy,
@@ -462,6 +463,7 @@ pub fn vrr_rate(hz: u32, game: &Map<String>) -> Option<u32> {
     .map(|p| p.base_millihz / 1000)
 }
 pub struct LaunchPlan {
+    vram: Option<vram::Forecast>,
     title_id: String,
     base: PathBuf,
     r: Release,
@@ -743,6 +745,7 @@ fn prepare(
         let slot =
             frontier::LaunchSlot::of(root, &cfg, local_app_data.as_deref(), reconciled.carry);
         return Ok(LaunchPlan {
+            vram: vram::Forecast::new(&cfg, &cfg.document(), &hw, &frontier::effective_pipeline(root, &cfg, &hw), None),
             title_id,
             base,
             r,
@@ -857,6 +860,7 @@ fn prepare(
     let mod_inv = mods::inventory::scan(root, &LmbConfig::default(), None);
     let mods_active = mod_inv.mods_active(false);
     Ok(LaunchPlan {
+        vram: None,
         title_id,
         base,
         r,
@@ -1203,6 +1207,7 @@ pub fn play_with_options(
         })
     })?;
     let LaunchPlan {
+        vram,
         title_id,
         base,
         r,
@@ -1223,6 +1228,7 @@ pub fn play_with_options(
         _mutex,
     } = plan;
     let root = base.as_path();
+    let launch_settings = vram::graphics_snapshot(root);
     let _slot = claim_cache_slot(root, slot)?;
     if !use_v07 && r.legacy {
         seed_settings(root, &title_id, &r.version, &game, &vars, screen.as_deref())?;
@@ -1330,6 +1336,10 @@ pub fn play_with_options(
     }
     session["pending"] = false.into();
     session["exit_code"] = code.into();
+    if code == 0 && launch_settings.is_some() && launch_settings == vram::graphics_snapshot(root)
+        && let Some(sample) = vram.and_then(|f| vram::completed(root, f)) {
+        session["minc_vram_v1"] = serde_json::json!(sample);
+    }
     if let Err(e) = atomic(&root.join("logs/session.json"), &canonical(&session)?) {
         eprintln!("session receipt: {e}")
     }

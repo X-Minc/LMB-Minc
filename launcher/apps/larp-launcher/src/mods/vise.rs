@@ -405,7 +405,7 @@ fn is_preserved_rel(rel_slash: &str, preserved: &[String]) -> bool {
 }
 
 /// Snapshot existing VISE files into `<root>/mods/.versions/vise/previous/` before an upgrade.
-fn snapshot_previous_vise(root: &Path) -> Result<Option<String>> {
+fn snapshot_previous_vise(root: &Path) -> Result<Option<(String, tempfile::TempDir)>> {
     let bin = inside(root, Path::new("bin"))?;
     let state_path = bin.join("vise-install-state.json");
     let bundle_path = bin.join("vise-bundle.json");
@@ -486,13 +486,30 @@ fn snapshot_previous_vise(root: &Path) -> Result<Option<String>> {
         &serde_json::to_vec_pretty(&meta)?,
     )?;
 
+    Ok(Some((prev_version, tmp)))
+}
+
+// Publish only after the new files and install state are durable.
+fn publish_snapshot(root: &Path, tmp: tempfile::TempDir) -> Result<()> {
     let target = vise_rollback_dir(root);
-    if target.try_exists()? {
-        remove_path_safe(&target)?;
+    let old = tempfile::tempdir_in(tmp.path().parent().context("Snapshot directory")?)?;
+    let saved = old.path().join("previous");
+    let replace = target.try_exists()?;
+    if replace {
+        no_link(&target)?;
+        fs::rename(&target, &saved)?;
     }
-    let tmp_path = tmp.keep();
-    fs::rename(&tmp_path, &target)?;
-    Ok(Some(prev_version))
+    if let Err(error) = fs::rename(tmp.path(), &target) {
+        if replace && fs::rename(&saved, &target).is_err() {
+            anyhow::bail!(
+                "Could not restore the previous VISE snapshot. Saved in {}",
+                old.keep().display()
+            );
+        }
+        return Err(error.into());
+    }
+    let _ = tmp.keep();
+    Ok(())
 }
 
 pub fn rollback_available(root: &Path) -> Option<String> {
@@ -568,6 +585,23 @@ pub fn install_vise_from_zip_bytes(
     expected_archive_sha256: Option<&str>,
     cfg: &LmbConfig,
 ) -> Result<ViseInstallResult> {
+    let stage = prepare_bundle(root, zip_bytes, expected_archive_sha256)?;
+    super::transaction::Transaction::run(root, |tx| stage.install(root, cfg, tx)).map(|v| v.0)
+}
+
+#[derive(Debug)]
+pub(super) struct Bundle {
+    _stage: tempfile::TempDir,
+    pub(super) version: String,
+    staged_files: BTreeMap<String, PathBuf>,
+    preserved: Vec<String>,
+}
+
+pub(super) fn prepare_bundle(
+    root: &Path,
+    zip_bytes: &[u8],
+    expected_archive_sha256: Option<&str>,
+) -> Result<Bundle> {
     ensure!(
         zip_bytes.len() <= MAX_VISE_ZIP_BYTES,
         "VISE archive exceeds maximum allowed size (100 MiB)"
@@ -706,82 +740,141 @@ pub fn install_vise_from_zip_bytes(
         }
     }
 
-    // All staging checks passed! Now prepare `<root>/bin/` safely.
-    let bin = inside(root, Path::new("bin"))?;
-    fs::create_dir_all(&bin)?;
-    no_link(&bin)?;
-
-    // Snapshot previous VISE version for 1-click rollback before overwriting.
-    let rollback_saved_version = snapshot_previous_vise(root)?;
-
-    // Back up any foreign (non-VISE) bin/xinput1_4.dll instead of clobbering it.
-    let mut backed_up_foreign_xinput = None;
-    let existing_xinput = bin.join("xinput1_4.dll");
-    let had_vise_manifest =
-        bin.join("vise-bundle.json").is_file() || bin.join("vise-install-state.json").is_file();
-    if existing_xinput.is_file()
-        && !pe::is_vise_xinput_proxy(&existing_xinput)
-        && !had_vise_manifest
-    {
-        let mut backup = bin.join("xinput1_4.dll.pre-vise.bak");
-        if backup.try_exists()? {
-            backup = bin.join(format!("xinput1_4.dll.pre-vise-{}.bak", crate::nonce()));
-        }
-        move_no_replace(&existing_xinput, &backup)?;
-        backed_up_foreign_xinput = Some(backup);
-    }
-
-    // If VISE was paused (`xinput1_4.dll.off`), remove the old paused proxy so there is no dual copy.
-    let paused_xinput = bin.join("xinput1_4.dll.off");
-    if paused_xinput.is_file() {
-        let _ = remove_path_safe(&paused_xinput);
-    }
-
-    // Promote staged files atomically while respecting `preserved_user_files`.
-    let mut installed_hashes = BTreeMap::new();
-    let mut files_installed = 0usize;
-
-    for (rel_slash, staged_path) in &staged_files {
-        let rel_path = Path::new(rel_slash);
-        let dst = inside(&bin, rel_path)?;
-        if is_preserved_rel(rel_slash, &preserved) && dst.try_exists()? {
-            continue;
-        }
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-            no_link(parent)?;
-        }
-        let data = fs::read(staged_path)?;
-        let hash = format!("{:x}", Sha256::digest(&data));
-        atomic(&dst, &data)?;
-        installed_hashes.insert(rel_slash.clone(), hash);
-        files_installed += 1;
-    }
-
-    // Ensure `enable_luau_watch = true` in `bin/vise.ini`
-    ensure_luau_watch_enabled(&bin.join("vise.ini"))?;
-
-    // Auto-disable `vise-mnk.asi` when LMB native KB&M is enabled
-    let disabled_mnk = sync_vise_mnk(root, cfg)?;
-
-    // Record install state for future upgrades / rollbacks
-    let state = ViseInstallState {
-        version: version.clone(),
-        installed_utc: time::OffsetDateTime::now_utc().unix_timestamp(),
-        files: installed_hashes,
-    };
-    atomic(
-        &bin.join("vise-install-state.json"),
-        &serde_json::to_vec_pretty(&state)?,
-    )?;
-
-    Ok(ViseInstallResult {
+    Ok(Bundle {
+        _stage: stage,
         version,
-        backed_up_foreign_xinput,
-        disabled_mnk,
-        rollback_saved_version,
-        files_installed,
+        staged_files,
+        preserved,
     })
+}
+
+impl Bundle {
+    pub(super) fn staged_path(&self, rel: &Path) -> Result<PathBuf> {
+        let key = rel
+            .strip_prefix("bin")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        self.staged_files
+            .get(&key)
+            .cloned()
+            .context("Missing staged VISE file")
+    }
+
+    pub(super) fn targets(&self, root: &Path) -> Result<Vec<PathBuf>> {
+        let mut targets = Vec::new();
+        for name in self.staged_files.keys() {
+            let rel = Path::new("bin").join(name);
+            if is_preserved_rel(name, &self.preserved) && inside(root, &rel)?.try_exists()? {
+                continue;
+            }
+            targets.push(rel);
+        }
+        Ok(targets)
+    }
+
+    pub(super) fn install(
+        self,
+        root: &Path,
+        cfg: &LmbConfig,
+        tx: &mut super::transaction::Transaction,
+    ) -> Result<ViseInstallResult> {
+        for rel in [
+            "bin/vise-install-state.json",
+            "bin/vise.ini",
+            "bin/xinput1_4.dll.off",
+            "bin/plugins/vise-mnk.asi",
+            "bin/plugins/.disabled/vise-mnk.asi",
+        ] {
+            tx.protect(Path::new(rel))?;
+        }
+        let Self {
+            _stage,
+            staged_files,
+            version,
+            preserved,
+        } = self;
+        let bin = inside(root, Path::new("bin"))?;
+        fs::create_dir_all(&bin)?;
+        no_link(&bin)?;
+
+        // Snapshot previous VISE version for 1-click rollback before overwriting.
+        let snapshot = snapshot_previous_vise(root)?;
+
+        // Back up any foreign (non-VISE) bin/xinput1_4.dll instead of clobbering it.
+        let mut backed_up_foreign_xinput = None;
+        let existing_xinput = bin.join("xinput1_4.dll");
+        let had_vise_manifest =
+            bin.join("vise-bundle.json").is_file() || bin.join("vise-install-state.json").is_file();
+        if existing_xinput.is_file()
+            && !pe::is_vise_xinput_proxy(&existing_xinput)
+            && !had_vise_manifest
+        {
+            let mut backup = bin.join("xinput1_4.dll.pre-vise.bak");
+            if backup.try_exists()? {
+                backup = bin.join(format!("xinput1_4.dll.pre-vise-{}.bak", crate::nonce()));
+            }
+            tx.protect(Path::new("bin/xinput1_4.dll"))?;
+            tx.protect(&Path::new("bin").join(backup.file_name().unwrap()))?;
+            move_no_replace(&existing_xinput, &backup)?;
+            backed_up_foreign_xinput = Some(backup);
+        }
+
+        // If VISE was paused (`xinput1_4.dll.off`), remove the old paused proxy so there is no dual copy.
+        let paused_xinput = bin.join("xinput1_4.dll.off");
+        if paused_xinput.is_file() {
+            remove_path_safe(&paused_xinput)?;
+        }
+
+        // Promote staged files atomically while respecting `preserved_user_files`.
+        let mut installed_hashes = BTreeMap::new();
+        let mut files_installed = 0usize;
+
+        for (rel_slash, staged_path) in &staged_files {
+            let rel_path = Path::new(rel_slash);
+            let dst = inside(&bin, rel_path)?;
+            if is_preserved_rel(rel_slash, &preserved) && dst.try_exists()? {
+                continue;
+            }
+            let data = fs::read(staged_path)?;
+            let hash = format!("{:x}", Sha256::digest(&data));
+            if super::transaction::digest(&dst)?.as_ref() != Some(&hash) {
+                tx.write(&Path::new("bin").join(rel_path), &data)?;
+            }
+            installed_hashes.insert(rel_slash.clone(), hash);
+            files_installed += 1;
+        }
+
+        // Ensure `enable_luau_watch = true` in `bin/vise.ini`
+        ensure_luau_watch_enabled(&bin.join("vise.ini"))?;
+
+        // Auto-disable `vise-mnk.asi` when LMB native KB&M is enabled
+        let disabled_mnk = sync_vise_mnk(root, cfg)?;
+
+        // Record install state for future upgrades / rollbacks
+        let state = ViseInstallState {
+            version: version.clone(),
+            installed_utc: time::OffsetDateTime::now_utc().unix_timestamp(),
+            files: installed_hashes,
+        };
+        atomic(
+            &bin.join("vise-install-state.json"),
+            &serde_json::to_vec_pretty(&state)?,
+        )?;
+
+        let rollback_saved_version = if let Some((old, tmp)) = snapshot {
+            publish_snapshot(root, tmp)?;
+            Some(old)
+        } else {
+            None
+        };
+        Ok(ViseInstallResult {
+            version,
+            backed_up_foreign_xinput,
+            disabled_mnk,
+            rollback_saved_version,
+            files_installed,
+        })
+    }
 }
 
 /// Ensure `enable_luau_watch = true` in `<root>/bin/vise.ini`, preserving all other settings.

@@ -730,7 +730,9 @@ fn prepare_scale_change() {
     let Some(mem) = crate::cardmem::figures_readonly(true) else { return };
     let pressure = switch_pressure(mem.used, mem.budget);
     let start = Instant::now();
-    if pressure {
+    static DEFER: OnceLock<bool> = OnceLock::new();
+    let defer = crate::perf_flags::env_bool_default_off(&DEFER, "LARP_DEFER_SCALE_TRIM", "defer scale trim");
+    if pressure && !defer {
         while crate::host::finished() < target && start.elapsed() < Duration::from_millis(32) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -745,7 +747,9 @@ fn prepare_scale_change() {
         freed = trim_switch_spares();
     }
     SCALE_RECHECKS.store(3, Relaxed);
-    SCALE_RETIRE_TARGET.store(if pressure { target } else { 0 }, Ordering::Release);
+    if pressure && finished < target {
+        SCALE_RETIRE_TARGET.fetch_max(target, Ordering::Release);
+    }
     let after = crate::cardmem::figures_readonly(true).map(|m| m.used >> 20);
     tracing::info!(target, done, finished, wait_us, pressure, used_mib = mem.used >> 20,
         budget_mib = mem.budget >> 20, freed_mib = freed >> 20, ?after,
@@ -763,7 +767,10 @@ pub(crate) fn trim_after_scale() {
     if SCALE_RETIRE_TARGET.load(Relaxed) == 0
         || !claim_switch_trim(&SCALE_RETIRE_TARGET, crate::host::finished()) { return; }
     let Some(m) = crate::cardmem::figures_readonly(true) else { return };
-    let freed = if switch_pressure(m.used, m.budget) { trim_switch_spares() } else { 0 };
+    let freed = if switch_pressure(m.used, m.budget) {
+        crate::host::release_switch_spares();
+        trim_switch_spares()
+    } else { 0 };
     tracing::info!(used_mib = m.used >> 20, budget_mib = m.budget >> 20,
         freed_mib = freed >> 20, "V10.2 scale follow-up");
 }
@@ -2188,14 +2195,25 @@ fn low_memory_on() -> bool {
     })
 }
 
+fn menu_residency(room: SrRoom, menu: bool, clear: bool, constrained: bool) -> SrRoom {
+    if menu && clear && !constrained && room == SrRoom::Release { SrRoom::Resident } else { room }
+}
+
+#[test]
+fn transient_menu_residency_never_overrides_pressure() {
+    assert_eq!(menu_residency(SrRoom::Release,true,true,false), SrRoom::Resident);
+    assert_eq!(menu_residency(SrRoom::Release,false,true,false), SrRoom::Release);
+    assert_eq!(menu_residency(SrRoom::Pressed,true,true,false), SrRoom::Pressed);
+    assert_eq!(menu_residency(SrRoom::Release,true,true,true), SrRoom::Release);
+}
+
 fn sr_room_now(render: [u32; 2], upscale: [u32; 2]) -> SrRoom {
     let dedicated_mib = dedicated_mib();
-    sr_room(
-        low_memory_on(),
-        dedicated_mib,
-        crate::cardmem::headroom(),
-        vram_tight_for(render, upscale, dedicated_mib),
-    )
+    let headroom = crate::cardmem::headroom();
+    let tight = vram_tight_for(render, upscale, dedicated_mib);
+    let room = sr_room(low_memory_on(), dedicated_mib, headroom, tight);
+    menu_residency(room, crate::frame::world_map() || crate::qa_remote::native_pause_menu(),
+        matches!(headroom, crate::cardmem::Headroom::Clear), low_memory_on() || tight)
 }
 
 fn sr_dispatched(slot: &mut FeatureSlot, dispatch: u64) {
@@ -2713,6 +2731,11 @@ fn sync_live_max_sizes(contexts: &[(usize, [u32; 2], [u32; 2], bool)]) {
 fn record_dispatched_sizes(render: [u32; 2], upscale: [u32; 2]) {
     if render[0] == 0 || render[1] == 0 || upscale[0] == 0 || upscale[1] == 0 {
         return;
+    }
+    if LAST_DISPATCH_RENDER_DIMS.load(Relaxed) != pack_dims(render)
+        || LAST_DISPATCH_OUTPUT_DIMS.load(Relaxed) != pack_dims(upscale) {
+        tracing::debug!(?render, ?upscale, bias=%crate::sampler::effective_bias_label(),
+            "upscaler actual input and texture bias");
     }
     LAST_DISPATCH_OUTPUT_DIMS.store(pack_dims(upscale), std::sync::atomic::Ordering::Release);
     LAST_DISPATCH_RENDER_DIMS.store(pack_dims(render), std::sync::atomic::Ordering::Release);
@@ -3561,7 +3584,8 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
     let mut raw_exit = RawExit::new(raw_eval != crate::rrraw::state::Eval::STOCK, crate::rrraw::evaluated);
     raw_exit.boot = boot_raw;
     let raw_reset = boot_raw.is_some() && crate::rrraw::state::boot_eval_reset();
-    let reset = read::<u8>(desc, 0x198) != 0 || force_reset || raw_eval.reset || raw_reset;
+    let game_reset = read::<u8>(desc, 0x198) != 0;
+    let reset = game_reset || force_reset || raw_eval.reset || raw_reset;
     let dispatch_flags: u32 = read(desc, 0x1AC);
     if dispatch_flags != 0 && ctx.fsr.is_none() && ctx.xess.is_none() {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -4136,7 +4160,10 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                             sampler_scale: render_scale(),
                         });
                         let _held = lock();
-                        list.foreign(|| make_feature(ngx, ctx, raw, wanted_render, upscale, wanted_quality, auto_exposure, rr_create))
+                        let begin = Instant::now();
+                        let result = list.foreign(|| make_feature(ngx, ctx, raw, wanted_render, upscale, wanted_quality, auto_exposure, rr_create));
+                        tracing::info!(rr, ?wanted_render, ?upscale, us=begin.elapsed().as_micros() as u64, "DLSS feature creation");
+                        result
                     };
                     state.after_foreign(list);
                     let feature = match made {
@@ -4172,6 +4199,7 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                 // `rrdecode::record()` reads them as compute SRVs, and restore their exact
                 // prior layout via RAII immediately after decode.
                 let _restore_guides = transition_rr_guides(list, guide_plan.as_ref().ok()?);
+                crate::cardzones::own(list, crate::rrperf::STAGES[0]);
                 let decoded = crate::rrdecode::record(
                     list,
                     [albedo, normals, specular],
@@ -4245,6 +4273,9 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                     }
                 }
                 let reset = feature.history.needs_reset(dispatch, reset);
+                if rr {
+                    crate::rrperf::evaluation(reset, [game_reset, force_reset, raw_eval.reset || raw_reset, paused.is_some()]);
+                }
                 if let (Some((outputs, has_hit)), Some((_, camera))) = (&guides, &rr_inputs) {
                     let mut kept = feature.camera.lock().unwrap_or_else(|e| e.into_inner());
                     *kept = if rr_camera_rh() { apply_rr_camera_rh(*camera) } else { *camera };
@@ -4280,8 +4311,10 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                 map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
                 map.set_f32(c"DLSS.Exposure.Scale", 1.0);
                 map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
+                if rr { crate::cardzones::own(list, crate::rrperf::STAGES[4]); }
                 // SAFETY: an open host list, a live feature and its map.
                 let result = list.foreign(|| unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) });
+                if rr { crate::cardzones::own(list, CARD_UPSCALING); }
                 feature.history.evaluated(dispatch, result);
                 (result, reset)
             };

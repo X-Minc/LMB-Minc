@@ -842,8 +842,22 @@ impl BeerWork {
             let raw = self.raw();
             let (layers_ok, layers_attempted) = self.layer_counts();
             let verdict = (matched, raw, layers_ok, layers_attempted);
-            if self.stamp_logged.replace(verdict) == Some(verdict) {
+            let prior = self.stamp_logged.replace(verdict);
+            if prior.is_none() {
+                crate::rrperf::verdict(raw, matched, self.frame.sequence);
+            }
+            if prior == Some(verdict) {
                 return;
+            }
+            // Retain failures and the first recovery immediately. A continuously
+            // healthy stream only needs one heartbeat per second in normal play.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if !raw || !matched || layers_ok != layers_attempted {
+                NEXT.store(0, Relaxed);
+            } else if !crate::host::perf_trace::enabled() {
+                let now = crate::host::now_us();
+                if now < NEXT.load(Relaxed) { return; }
+                NEXT.store(now.saturating_add(1_000_000), Relaxed);
             }
             tracing::info!(
                 frame = self.frame.sequence, generation = self.frame.generation,
@@ -1022,6 +1036,7 @@ pub(crate) fn poll_boot_reports() {
 }
 
 pub(crate) fn boot_refused(frame: BootFrame, why: &'static str) {
+    crate::rrperf::refusal();
     if let Some(work) = beer().work(frame) {
         work.failure.get_or_insert(Taint::Refused(why));
     }
@@ -1035,6 +1050,7 @@ pub(crate) fn boot_evaluated(frame: BootFrame, hit: bool, reconstructed: bool, s
         work.reconstructed = reconstructed;
     }
     if !(hit && reconstructed) && frame.generation == beer.generation {
+        crate::rrperf::failed();
         beer.reset_pending = true;
     }
 }

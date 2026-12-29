@@ -206,16 +206,19 @@ fn create_pool_heap(device: &ID3D12Device) -> Option<ID3D12Heap> {
 
 /// Reclaims dropped buffers and retires empty 4 MiB heaps beyond `keep_empty`.
 pub(crate) fn trim(keep_empty: usize) {
+    trim_counted(keep_empty);
+}
+
+pub(crate) fn trim_counted(keep_empty: usize) -> u64 {
     let (dropped, remaining) = {
         let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(pool) = guard.as_mut() else {
-            return;
-        };
+        let Some(pool) = guard.as_mut() else { return 0 };
         let dropped = pool.trim_empty(keep_empty);
         (dropped, pool.blocks.len())
     };
+    let bytes = dropped.len() as u64 * BLOCK;
     if !dropped.is_empty() {
-        let freed_mb = (dropped.len() as u64 * BLOCK) >> 20;
+        let freed_mb = bytes >> 20;
         tracing::debug!(
             freed_blocks = dropped.len(),
             freed_mb,
@@ -228,6 +231,7 @@ pub(crate) fn trim(keep_empty: usize) {
         }
         crate::host::retire_release_many(dropped.into_iter().map(|heap| (BLOCK as usize, heap)));
     }
+    bytes
 }
 
 /// A device-local UAV buffer of `size` bytes placed in a shared 4 MiB heap,

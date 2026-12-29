@@ -12,7 +12,7 @@ use larp_settings::{
 use larp_settings_core::{
     pipeline::EffectivePipeline,
     presets::{self, BUILTIN_PRESETS, Preset},
-    registry::{SearchHit, SurfaceFilter, search_settings},
+    registry::{PresetScope, REGISTRY, SearchHit, SurfaceFilter, search_settings},
     toml::LmbDoc,
 };
 use larp_ui::{
@@ -37,9 +37,11 @@ mod achievements_view;
 mod beer_rr;
 #[cfg(windows)]
 mod desktop;
+pub(crate) mod controllers;
 mod launching;
 mod legacy_cache;
 mod mods_view;
+mod mod_review;
 mod paint;
 mod pictures;
 use pictures::*;
@@ -133,15 +135,24 @@ const MOD_OPEN_ROOT: u32 = 91;
 const MOD_CLEAN_LAUNCH: u32 = 92;
 const MOD_FILTER_BASE: u32 = 93;
 const ROW: u32 = 100;
-const TITLE: u32 = 300;
+const TITLE: u32 = 400;
+const _: () = assert!(ROW + (REGISTRY.len() + larp_settings_core::registry::RAW_BLOCK_REGISTRY.len()) as u32 <= TITLE);
 const RESTORE: u32 = 500;
 const PAGE_SIZE: usize = 7;
 const GUARD: u32 = 600;
 const CRASH: u32 = 700;
 const SAVE_SOURCE: u32 = 800;
 const BACKUP: u32 = 850;
-const MOD_ITEM_BASE: u32 = 1000;
-const MOD_CONFLICT_FIX: u32 = 1800;
+const MOD_FOLDER: u32 = 2090;
+const MOD_ENABLE: u32 = 2091;
+const MOD_DISABLE: u32 = 2092;
+const MOD_CONFIRM: u32 = 2093;
+const MOD_CANCEL: u32 = 2094;
+const MOD_PREV: u32 = 2095;
+const MOD_NEXT: u32 = 2096;
+const MOD_BACKUP: u32 = 2097;
+const MOD_ITEM_BASE: u32 = 10000;
+const MOD_CONFLICT_FIX: u32 = 1_000_000;
 const MOD_DIR_SCRIPTS: u32 = 1900;
 const MOD_DIR_PLUGINS: u32 = 1901;
 const MOD_DIR_STREAM: u32 = 1902;
@@ -159,11 +170,12 @@ const ACH_SET_PROGRESS_TOASTS: u32 = 2026;
 const ACH_IMPORT: u32 = 2030;
 const ACH_RESET: u32 = 2031;
 const UPDATE_CHECK: u32 = 2040;
-const UPDATE_LATER: u32 = 2041;
 const UPDATE_SKIP: u32 = 2042;
 const UPDATE_ROLLBACK: u32 = 2043;
 const SETTINGS_SEARCH: u32 = 2044;
 const SETTINGS_SEARCH_CLEAR: u32 = 2045;
+const SETTINGS_COMMON: u32 = 2088;
+const SETTINGS_ALL: u32 = 2089;
 const PRESET_IMPORT: u32 = 2046;
 const PRESET_EXPORT: u32 = 2047;
 const ALLOW_CUSTOM_EXE: u32 = 2048;
@@ -211,14 +223,15 @@ fn adjust_light(cfg: &mut LmbConfig, id: u32) {
 }
 
 const DIAG_PAGE: u32 = 2061;
-const DIAG_FIRST: u32 = 2062;
-const DIAG_LAST: u32 = 2065;
-const DIAG_ALL: u32 = 2066;
-const DIAG_NONE: u32 = 2067;
-const DIAG_EXPORT: u32 = 2068;
+const DIAG_FIRST: u32 = 2360;
+const DIAG_LAST: u32 = DIAG_FIRST + 5;
+const DIAG_ALL: u32 = 2067;
+const DIAG_NONE: u32 = 2068;
+const DIAG_EXPORT: u32 = 2069;
 
-fn diagnostic_flags(cfg: &LmbConfig) -> [bool; 4] {
-    frontier::DIAGNOSTIC_KEYS.map(|key| cfg.overrides.get(key).is_some_and(|v| v == "1"))
+fn diagnostic_flags(cfg: &LmbConfig) -> [bool; 6] {
+    let [perf, nr, reset, queues] = frontier::DIAGNOSTIC_KEYS.map(|key| cfg.overrides.get(key).is_some_and(|v| v == "1"));
+    [perf, nr, reset, queues, cfg.graphics.minc_drive_trace == "on", cfg.graphics.minc_pad_trace == "on"]
 }
 
 // Read only the end of the log, even after long sessions. Ignore incomplete writes.
@@ -238,8 +251,19 @@ fn latest_performance(root: &Path) -> Option<String> {
             .filter(|s| s.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0))
             .unwrap_or("--")
     };
-    Some(format!("Last sample    FPS {}    1% low {}    VRAM {} / {} MiB    Shared {} MiB",
-        metric("fps="), metric("low1_fps="), metric("used_mib="), metric("budget_mib="), metric("shared_mib=")))
+    let mut sample = format!("Last sample    FPS {}    1% low {}    VRAM {} / {} MiB    Shared {} MiB",
+        metric("fps="), metric("low1_fps="), metric("used_mib="), metric("budget_mib="), metric("shared_mib="));
+    if let Some((_, rr)) = complete.rsplit_once("V9 rr ") {
+        let fields = rr.lines().next().unwrap_or_default();
+        let val = |key: &str| fields.split_whitespace().find_map(|s| s.strip_prefix(key)?.parse::<u64>().ok());
+        if let (Some(seq), Some(calls), Some(resets), Some(total), Some(raw), Some(misses)) = (
+            val("seq="), val("evaluated="), val("resets="), val("verdicts="), val("raw="), val("mismatches="),
+        ) && metric("seq=").parse::<u64>() == Ok(seq) {
+            let rate = if total == 0 { "--".into() } else { format!("{:.1}%", 100.0 * raw as f64 / total as f64) };
+            sample.push_str(&format!("\nRR calls {}    History resets {}    Beer RR {}    Stamp mismatches {}", calls, resets, rate, misses));
+        }
+    }
+    Some(sample)
 }
 
 fn export_diagnostics(root: &Path) -> Result<PathBuf> {
@@ -255,7 +279,8 @@ fn export_diagnostics(root: &Path) -> Result<PathBuf> {
     let mut reader = BufReader::new(input);
     while reader.read_until(b'\n', &mut line)? > 0 {
         let text = String::from_utf8_lossy(&line);
-        if ["V9 perf ", "V9 dlss5 ", "V9 queues ", "V9 reset sample", "V9 reset trace armed"]
+        if ["pad buttons ", "controller route ", "controller input policy ", "controller backend changed ", "V9 drive ", "V9 slab ", "V9 xefg ", "V9 memory ", "host submit cumulative timings", "host: slow submission ",
+            "vram_minute_summary ", "card memory, the system's count:", "vram trim: tier ", "V9 perf ", "V9 dlss5 ", "V9 queues ", "V9 rr ", "V9 rrgpu ", "LARP_RR_RAW_ARM ", "LARP_RR_RAW_POOL ", "adaptive memory ", "idle mip trim", "V9 reset sample", "V9 reset trace armed"]
             .iter().any(|tag| text.contains(tag)) {
             found = true;
             archive.write_all(&line)?;
@@ -345,6 +370,7 @@ pub enum Action {
     PickCache,
     PickSave,
     PickModFiles,
+    PickModFolder,
     PickViseZip,
     PickPresetImport,
     PickMfgUnlocker,
@@ -402,7 +428,8 @@ enum Job {
     ViseInstalled(mods::ViseInstallResult),
     ViseChecked(mods::ViseReleaseInfo),
     ViseRolledBack(String),
-    ModsImported(mods::ImportSummary),
+    ModsPrepared(Box<mods::router::ImportPlan>),
+    ModsImported(Box<mod_review::Review>),
     MfgDownloaded(mfg_unlocker::DownloadedUnlocker),
     AchievementsImported(achievements::ImportResult),
 }
@@ -463,6 +490,10 @@ pub struct AppState {
     settings: LmbDoc,
     settings_fingerprint: String,
     pipeline: EffectivePipeline,
+    pad_status: Vec<String>,
+    pub(crate) launcher_pad: String,
+    vram_sample: Option<launch::vram::Sample>,
+    vram: Option<launch::vram::Forecast>,
     presets: Vec<Preset>,
     preset_open: bool,
     open_choice: Option<usize>,
@@ -488,7 +519,6 @@ pub struct AppState {
     update_job: Option<std::thread::JoinHandle<Result<updater::UpdateStatus>>>,
     update_check_state: UpdateCheckState,
     update_check_manual: bool,
-    update_dismissed: bool,
     rollback: Option<updater::RollbackInfo>,
     http: Http,
     page: Page,
@@ -500,7 +530,12 @@ pub struct AppState {
     mode: InputMode,
     scroll: f32,
     scroll_max: f32,
+    detail_scroll: f32,
+    detail_limit: f32,
+    detail_view: Option<Rect>,
+    detail_row: u32,
     raw_tweaks: bool,
+    all_settings: bool,
     reveal: bool,
     typing: Option<(usize, String)>,
     settings_search: String,
@@ -524,6 +559,7 @@ pub struct AppState {
     backups: Vec<PathBuf>,
     last_report: Option<PathBuf>,
     mod_inv: mods::ModInventory,
+    mod_review: Option<Box<mod_review::Review>>,
     mod_filter: ModFilter,
     mod_selected: usize,
     mod_delete_arm: Option<(String, Instant)>,
@@ -626,6 +662,10 @@ impl AppState {
         self.developer_mode = developer_mode();
     }
 
+    pub(crate) fn launcher_backend(&self) -> Option<&str> {
+        (!self.game_running && self.launch.is_none()).then_some(&self.cfg.graphics.minc_pad_backend)
+    }
+
     pub fn open(root: &Path, art: PathBuf, smoke: bool) -> Result<Self> {
         Self::open_with(root, art, smoke, Arc::new(updater::WinHttpClient))
     }
@@ -671,6 +711,10 @@ impl AppState {
         let cfg = LmbConfig::default();
         let pipeline = frontier::effective_pipeline(&root, &cfg, &hw);
         let mut s = Self {
+            pad_status: controllers::status(&root),
+            launcher_pad: String::new(),
+            vram_sample: launch::vram::previous(&root),
+            vram: None,
             local_app_data: if smoke {
                 Some(root.join("fixture-local"))
             } else {
@@ -719,7 +763,6 @@ impl AppState {
             update_job: None,
             update_check_state: UpdateCheckState::Idle,
             update_check_manual: false,
-            update_dismissed: false,
             rollback,
             http,
             page: Page::Home,
@@ -731,7 +774,12 @@ impl AppState {
             mode: InputMode::Pointer,
             scroll: 0.,
             scroll_max: 0.,
+            detail_scroll: 0.,
+            detail_limit: 0.,
+            detail_view: None,
+            detail_row: 0,
             raw_tweaks: false,
+            all_settings: false,
             reveal: false,
             typing: None,
             settings_search: String::new(),
@@ -754,6 +802,7 @@ impl AppState {
             backups: vec![],
             last_report: None,
             mod_inv: mods::ModInventory::default(),
+            mod_review: None,
             mod_filter: ModFilter::All,
             mod_selected: 0,
             mod_delete_arm: None,
@@ -896,7 +945,7 @@ impl AppState {
             self.game = Some(exe);
         }
         self.recheck();
-        let setup = self.writable() && (!self.cfg.meta.setup_done || self.game.is_none());
+        let setup = self.writable() && self.game.is_some() && !self.cfg.meta.setup_done;
         self.goto(if setup { Page::Setup(1) } else { Page::Home });
     }
 
@@ -1065,9 +1114,6 @@ impl AppState {
         let skipped = self.cfg.updates.skipped_version.clone();
         self.update_check_manual = manual;
         self.update_check_state = UpdateCheckState::Checking;
-        if manual {
-            self.update_dismissed = false;
-        }
         if let Ok(job) = std::thread::Builder::new().spawn(move || {
             let opts = updater::UpdateCheckOptions {
                 channel,
@@ -1124,6 +1170,9 @@ impl AppState {
         self.settings = self.cfg.document();
         self.settings_fingerprint = preset_library::settings_fingerprint(&self.settings);
         self.pipeline = frontier::effective_pipeline(&self.root, &self.cfg, &self.hw);
+        self.vram = launch::vram::Forecast::new(
+            &self.cfg, &self.settings, &self.hw, &self.pipeline, self.vram_sample.as_ref(),
+        );
         self.guardrails =
             frontier::guardrails_for_pipeline(&self.root, &self.cfg, &self.hw, &self.pipeline);
     }
@@ -1241,15 +1290,26 @@ impl AppState {
         self.accept_reloaded_config(loaded);
     }
     fn reload_after_game(&mut self) {
+        self.pad_status = controllers::status(&self.root);
+        self.vram_sample = launch::vram::previous(&self.root);
         let loaded = store::reload_after_game(&self.root).or_else(|_| store::load_lmb(&self.root));
         self.accept_reloaded_config(loaded);
     }
     fn accept_reloaded_config(&mut self, loaded: Result<LmbConfig>) {
         match loaded {
             Ok(cfg) => {
+                let changed_game = self.cfg.meta.game_dir != cfg.meta.game_dir;
                 self.saved = cfg.clone();
                 self.cfg = cfg;
                 self.save_error = None;
+                if changed_game {
+                    let (steam, xbox) = if self.smoke {
+                        (vec![self.root.join("fake-steam")], Vec::new())
+                    } else {
+                        (discover::steam_roots(), discover::xbox_roots())
+                    };
+                    self.set_game_target(discover::game(&self.root, &steam, &xbox));
+                }
             }
             Err(e) => self.save_error = Some(format!("Could not read lmb.toml · {e:#}")),
         }
@@ -1397,7 +1457,26 @@ impl AppState {
         }
     }
     fn visible(&self, i: usize) -> bool {
-        ROWS[i].listed() && (self.raw_tweaks || ROWS[i].section != Section::Raw)
+        let row = ROWS[i];
+        if !row.listed() || (row.section == Section::Raw && !self.raw_tweaks) {
+            return false;
+        }
+        self.all_settings || !self.settings_search.trim().is_empty() || row.common()
+            || self.guardrails.iter().any(|guard| {
+                Self::guard_for_row(row.key).contains(&guard.id.as_str())
+            })
+    }
+    fn reset_list(&mut self) {
+        self.preset_open = false;
+        self.open_choice = None;
+        self.search_focused = false;
+        self.settings_search.clear();
+        self.scroll = 0.;
+        self.springs.remove(&902);
+        self.detail_scroll = 0.;
+        self.hover = None;
+        self.focus = self.first_row();
+        self.reveal = true;
     }
     fn overridden(&self, i: usize) -> bool {
         match ROWS[i].source {
@@ -1513,7 +1592,7 @@ impl AppState {
         for section in Section::ALL {
             if query.is_empty()
                 && section != current
-                && !(current == Section::Advanced && section == Section::Raw)
+                && !(self.all_settings && current == Section::Advanced && section == Section::Raw)
             {
                 continue;
             }
@@ -1525,6 +1604,7 @@ impl AppState {
                         && self.visible(*i)
                         && (query.is_empty()
                             || crate::zh::translate(row.title).contains(query)
+                            || crate::zh::translate(row.about).contains(query)
                             || matches.iter().any(|hit| match (*hit, row.source) {
                                 (SearchHit::Setting(a), SearchHit::Setting(b)) => a.id == b.id,
                                 (SearchHit::RawBlock(a), SearchHit::RawBlock(b)) => a.key == b.key,
@@ -1533,7 +1613,8 @@ impl AppState {
                 })
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
-            if (!query.is_empty() && !matched.is_empty()) || section == Section::Raw {
+            if (!query.is_empty() && !matched.is_empty())
+                || (section == Section::Raw && query.is_empty()) {
                 out.push(Item::Head(section));
             }
             for i in matched {
@@ -1720,6 +1801,10 @@ impl AppState {
             .unwrap_or(BACK)
     }
     fn goto(&mut self, page: Page) {
+        if page != Page::Mods { self.mod_review = None; }
+        self.detail_view = None;
+        self.detail_limit = 0.;
+        self.detail_scroll = 0.;
         if let Err(e) = self.commit_edits(false) {
             self.log(&format!("Could not keep typed value: {e:#}"));
         }
@@ -1870,7 +1955,6 @@ impl AppState {
                 Ok(Ok(updater::UpdateStatus::UpdateAvailable(info))) => {
                     let tag = info.tag.clone();
                     self.update = Some(info);
-                    self.update_dismissed = false;
                     self.update_check_state = UpdateCheckState::Available(tag.clone());
                     if manual {
                         self.toast(format!("Update available: {tag}"), None);
@@ -2016,7 +2100,6 @@ impl AppState {
             Job::Pagefile(outcome) => self.pagefile_done(outcome)?,
             Job::Updated(r) => {
                 self.update = None;
-                self.update_dismissed = false;
                 self.rollback = updater::available_rollback(&self.root);
                 self.version = updater::installed_version(&self.root);
                 self.update_check_state =
@@ -2145,29 +2228,16 @@ impl AppState {
                 self.toast(format!("Rolled back VISE to v{ver}"), None);
             }
             Job::MfgDownloaded(dll) => self.finish_mfg_install(|root| dll.install(root))?,
-            Job::ModsImported(sum) => {
-                self.refresh_mods();
+            Job::ModsPrepared(plan) => {
+                self.goto(Page::Mods);
+                self.mod_review = Some(Box::new(mod_review::Review::new(plan, &self.mod_inv)));
+                self.focus = MOD_CANCEL;
+            }
+            Job::ModsImported(report) => {
+                self.goto(Page::Mods);
                 self.recheck();
-                let msg = if let Some(ver) = &sum.vise_installed_version {
-                    format!("Installed VISE v{ver} from archive")
-                } else if sum.installed.len() == 1 {
-                    let item = &sum.installed[0];
-                    if sum.needs_vise_hint {
-                        format!(
-                            "Installed {} -> {} · Click Install VISE above",
-                            item.name, item.dest_rel
-                        )
-                    } else {
-                        format!("Installed {} -> {}", item.name, item.dest_rel)
-                    }
-                } else if !sum.installed.is_empty() {
-                    format!("Installed {} mod items", sum.installed.len())
-                } else if let Some(w) = sum.warnings.first() {
-                    w.clone()
-                } else {
-                    "Import finished".into()
-                };
-                self.toast(msg, None);
+                self.mod_review = Some(report);
+                self.focus = MOD_CANCEL;
             }
             Job::AchievementsImported(res) => {
                 self.refresh_achievements();
@@ -2248,6 +2318,14 @@ impl AppState {
             .filter(|dir| discover::resolve_executable(dir).as_deref() == Some(exe))
             .unwrap_or(exe)
     }
+    fn set_game_target(&mut self, game: Option<PathBuf>) {
+        self.game = game;
+        self.refresh_achievements();
+        // A pending report describes the previous directory.
+        self.health_job = None;
+        self.health = None;
+        self.start_health();
+    }
     pub fn choose(&mut self, target: PathBuf) -> Result<()> {
         let resolved = if target.is_file() {
             let parent = core::resolved_root(target.parent().context("Select the game folder")?)?;
@@ -2262,12 +2340,15 @@ impl AppState {
             .to_str()
             .context("Path encoding")?
             .to_owned();
+        let direct = matches!(self.page, Page::Home | Page::PreLaunch);
         self.save_now("Game folder saved", |c| {
             c.meta.game_dir = hint;
+            if direct {
+                c.meta.setup_done = true;
+            }
             Ok(())
         })?;
-        self.game = Some(exe);
-        self.refresh_achievements();
+        self.set_game_target(Some(exe));
         Ok(())
     }
     pub fn choose_cache_dir(&mut self, dir: PathBuf) -> Result<()> {
@@ -2576,21 +2657,15 @@ impl AppState {
         ensure!(!paths.is_empty(), "No files selected");
         let root = self.root.clone();
         let cfg = self.cfg.clone();
-        self.start("Importing mods", move |_| {
-            Ok(Job::ModsImported(mods::router::import_paths(
-                &root, &paths, &cfg,
-            )?))
+        ensure!(self.mod_review.is_none(), "Close the current import first");
+        self.start("Checking mod files", move |_| {
+            let plan = mods::router::prepare_import(&root, &paths, &cfg)?;
+            Ok(Job::ModsPrepared(Box::new(plan)))
         })
     }
     pub fn install_vise_zip(&mut self, path: PathBuf) -> Result<()> {
-        ensure!(self.writable(), "Read only");
-        let root = self.root.clone();
-        let cfg = self.cfg.clone();
-        self.start("Installing VISE", move |_| {
-            Ok(Job::ViseInstalled(mods::vise::install_vise_from_zip(
-                &root, &path, &cfg,
-            )?))
-        })
+        ensure!(mods::vise::is_vise_bundle_zip(&path), "Select a VISE bundle ZIP");
+        self.import_mods(vec![path])
     }
     pub(crate) fn cache_dir(&self) -> PathBuf {
         frontier::resolved_cache_dir(&self.root, &self.cfg, self.local_app_data.as_deref())
@@ -2749,28 +2824,6 @@ impl AppState {
                     alert: false,
                 });
             }
-        }
-        if let Some(u) = &self.update
-            && !self.update_dismissed
-        {
-            let cur = updater::format_display_version(&self.version);
-            let preview = u.notes_preview(84);
-            let text = if preview.is_empty() {
-                format!("{cur} → {} available", u.tag)
-            } else {
-                format!("{cur} → {} available · {preview}", u.tag)
-            };
-            let mut buttons = Vec::new();
-            if u.has_download() {
-                buttons.push((UPDATE_APPLY, "Update & Restart"));
-            }
-            buttons.push((UPDATE_OPEN, "Release Notes"));
-            buttons.push((UPDATE_LATER, "Later"));
-            out.push(Banner {
-                text,
-                buttons,
-                alert: false,
-            });
         }
         out
     }
@@ -3053,6 +3106,21 @@ impl AppState {
                 ensure!(self.writable(), "Read only");
                 return Ok(Action::PickViseZip);
             }
+            MOD_CONFIRM..=MOD_BACKUP => return self.review_action(id),
+            MOD_ENABLE | MOD_DISABLE => {
+                ensure!(self.writable(), "Read only");
+                let entries: Vec<_> = self.filtered_mod_indices().into_iter().map(|i| &self.mod_inv.mods[i]).collect();
+                let result = mods::inventory::toggle_filtered(&root, &entries, id == MOD_ENABLE);
+                self.refresh_mods();
+                self.recheck();
+                self.mod_delete_arm = None;
+                let count = result?;
+                self.toast(format!("Changed {count} mods in this filter"), None);
+            }
+            MOD_FOLDER => {
+                ensure!(self.writable(), "Read only");
+                return Ok(Action::PickModFolder);
+            }
             MOD_ADD => {
                 ensure!(self.writable(), "Read only");
                 return Ok(Action::PickModFiles);
@@ -3127,7 +3195,7 @@ impl AppState {
                     _ => {}
                 }
             }
-            MOD_CONFLICT_FIX..MOD_DIR_SCRIPTS => {
+            MOD_CONFLICT_FIX..=1_000_099 => {
                 ensure!(self.writable(), "Read only");
                 let c_idx = (id - MOD_CONFLICT_FIX) as usize;
                 let conflict = self
@@ -3166,7 +3234,10 @@ impl AppState {
             PAGEFILE_SETTINGS => return Ok(Action::PagefileSettings),
             POWER_SETTINGS => return Ok(Action::PowerSettings),
             CLEAN | CONFIRM_CLEAN => self.clean_old(id == CONFIRM_CLEAN)?,
-            BROWSE => return Ok(Action::Pick),
+            BROWSE => {
+                self.require_settings_writer()?;
+                return Ok(Action::Pick);
+            }
             TITLE..RESTORE => {
                 let dir = self
                     .titles
@@ -3176,8 +3247,8 @@ impl AppState {
                 self.choose(dir)?;
             }
             NEXT => match self.page {
+                Setup(1) if self.game.is_none() => self.goto(Graphics),
                 Setup(1) => {
-                    ensure!(self.game.is_some(), "Choose your game folder first");
                     self.goto(Setup(2));
                 }
                 Setup(2) => {
@@ -3187,6 +3258,12 @@ impl AppState {
                         && unset
                         && self.settings.get("meta", "launcher_preset").is_none()
                         && self.selected().is_none()
+                        // A player may have tuned graphics before choosing a game.
+                        && !REGISTRY.iter().any(|def| {
+                            def.preset_scope == PresetScope::Quality
+                                && self.settings.get(def.section, def.key).is_some()
+                        })
+                        && self.settings.section("raw_block").next().is_none()
                     {
                         self.preset(self.recommended())?
                     }
@@ -3194,7 +3271,6 @@ impl AppState {
                 }
                 _ => {}
             },
-            BACK if self.page == Setup(1) && !self.cfg.meta.setup_done => return Ok(Action::Quit),
             BACK => self.goto(match self.page {
                 Setup(n) if n > 1 => Setup(n - 1),
                 Pictures => Graphics,
@@ -3234,6 +3310,10 @@ impl AppState {
                 }
             }
             PRESET..=14 => self.preset((id - PRESET) as usize)?,
+            SETTINGS_COMMON | SETTINGS_ALL if self.page.list() => {
+                self.all_settings = id == SETTINGS_ALL;
+                self.reset_list();
+            }
             RAW_TOGGLE => {
                 self.raw_tweaks = !self.raw_tweaks;
                 self.focus = RAW_TOGGLE;
@@ -3306,9 +3386,6 @@ impl AppState {
             UPDATE_CHECK => {
                 self.start_update_check(true);
             }
-            UPDATE_LATER => {
-                self.update_dismissed = true;
-            }
             UPDATE_SKIP => {
                 let tag = self
                     .update
@@ -3320,7 +3397,6 @@ impl AppState {
                     c.updates.skipped_version = tag_copy;
                     Ok(())
                 })?;
-                self.update_dismissed = true;
                 self.update = None;
                 self.update_check_state = UpdateCheckState::Skipped(format!("Skipped {tag}"));
                 self.toast(
@@ -3511,6 +3587,8 @@ impl AppState {
                         DIAG_NONE => flags.fill(false),
                         _ => flags[(id - DIAG_FIRST) as usize] ^= true,
                     }
+                    cfg.graphics.minc_pad_trace = if flags[5] { "on" } else { "off" }.into();
+                    cfg.graphics.minc_drive_trace = if flags[4] { "on" } else { "off" }.into();
                     for (key, on) in frontier::DIAGNOSTIC_KEYS.into_iter().zip(flags) {
                         if on {
                             cfg.overrides.insert(key.into(), "1".into());
@@ -3783,6 +3861,12 @@ impl AppState {
         Ok(())
     }
     pub(crate) fn wheel(&mut self, notches: f32) {
+        if self.page.list() && self.detail_limit > 0.
+            && self.pointer.zip(self.detail_view).is_some_and(|((x, y), rect)| rect.contains(x, y))
+        {
+            self.detail_scroll = (self.detail_scroll - notches * 60.).clamp(0., self.detail_limit);
+            return;
+        }
         if self.page.list() || matches!(self.page, Page::Mods | Page::Achievements) {
             self.scroll = (self.scroll - notches * 132.).clamp(0., self.scroll_max);
         } else if self.page == Page::Snapshots {
@@ -3883,11 +3967,12 @@ impl AppState {
     }
     pub fn input(&mut self, input: Input) -> Result<Action> {
         if let Input::DropFiles(paths) = input {
-            let (presets, paths): (Vec<_>, Vec<_>) = paths
-                .into_iter()
-                .partition(|path| preset_library::is_toml(path));
-            for path in presets {
-                self.import_preset_file(path)?;
+            // A TOML beside a script or plugin belongs to that import batch.
+            if paths.iter().all(|path| preset_library::is_toml(path) && path.is_file()) {
+                for path in paths {
+                    self.import_preset_file(path)?;
+                }
+                return Ok(Action::None);
             }
             if self.launch.is_none() && !paths.is_empty() {
                 if self.page != Page::Mods {
@@ -3958,10 +4043,7 @@ impl AppState {
                     return Ok(Action::None);
                 }
                 if h.node == SETTINGS_SEARCH_CLEAR {
-                    self.settings_search.clear();
-                    self.search_focused = false;
-                    self.scroll = 0.;
-                    self.focus = self.first_row();
+                    self.reset_list();
                     return Ok(Action::None);
                 }
                 if Some(h.node) == typing_id {
@@ -4034,9 +4116,7 @@ impl AppState {
                 4 => 37,
                 8 => 39,
                 4096 => 13,
-                8192 if self.page == Page::Home
-                    || (self.page == Page::Setup(1) && !self.cfg.meta.setup_done) =>
-                {
+                8192 if self.page == Page::Home => {
                     self.toast("Press Esc to quit".into(), None);
                     return Ok(Action::None);
                 }
@@ -4054,6 +4134,7 @@ impl AppState {
                     }
                     return Ok(Action::None);
                 }
+                32768 | 16384 if self.page == Page::Mods && self.mod_review.is_some() => return Ok(Action::None),
                 32768 if self.page == Page::Mods && self.launch.is_none() => {
                     return self.activate(MOD_ADD, 1, None);
                 }
@@ -4069,6 +4150,11 @@ impl AppState {
                 }
                 _ => 0,
             },
+            Input::Key(k @ (33 | 34)) if self.page.list() && self.detail_limit > 0. => {
+                let step = if k == 33 { -80. } else { 80. };
+                self.detail_scroll = (self.detail_scroll + step).clamp(0., self.detail_limit);
+                return Ok(Action::None);
+            }
             Input::Key(k) => k,
         };
         if self.page == Page::Pictures && self.pictures.pending.is_some() {
@@ -4098,10 +4184,7 @@ impl AppState {
                     self.scroll = 0.;
                 }
                 27 => {
-                    self.settings_search.clear();
-                    self.search_focused = false;
-                    self.scroll = 0.;
-                    self.focus = self.first_row();
+                    self.reset_list();
                 }
                 13 | 40 => {
                     self.search_focused = false;
@@ -4125,10 +4208,11 @@ impl AppState {
                 return Ok(Action::None);
             }
             if self.page.list() && !self.settings_search.is_empty() {
-                self.settings_search.clear();
-                self.scroll = 0.;
-                self.focus = self.first_row();
+                self.reset_list();
                 return Ok(Action::None);
+            }
+            if self.page == Page::Mods && self.mod_review.is_some() {
+                return self.review_action(MOD_CANCEL);
             }
             if self.page == Page::Mods && self.mod_delete_arm.take().is_some() {
                 self.toast("Delete canceled".into(), None);

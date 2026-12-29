@@ -398,17 +398,30 @@ mod tests {
         assert!(root.join(OLD).is_dir());
         Ok(())
     }
+    #[cfg(windows)]
+    fn link(target: &Path, path: &Path) -> Result<()> {
+        match std::os::windows::fs::symlink_dir(target, path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.raw_os_error() == Some(1314) => {
+                // Non-developer Windows accounts can still test reparse points with a junction.
+                let output = std::process::Command::new("cmd")
+                    .args(["/d", "/c", "mklink", "/J"]).arg(path).arg(target).output()?;
+                ensure!(output.status.success(), "{output:?}");
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
     #[test]
     fn top_level_nested_and_active_links_are_refused() -> Result<()> {
         #[cfg(unix)]
         use std::os::unix::fs::symlink as link;
-        #[cfg(windows)]
-        use std::os::windows::fs::symlink_dir as link;
         for location in [OLD, "cache-w5-experimental/nested", CURRENT] {
             let d = tempfile::tempdir()?;
             let root = d.path();
             let mut a = install(root)?;
-            let path = root.join(location);
+            let path = root.join(Path::new(location).components().collect::<PathBuf>());
             if path.exists() {
                 fs::rename(&path, root.join("original"))?;
             }
@@ -426,8 +439,6 @@ mod tests {
     fn root_link_and_non_directory_refused() -> Result<()> {
         #[cfg(unix)]
         use std::os::unix::fs::symlink as link;
-        #[cfg(windows)]
-        use std::os::windows::fs::symlink_dir as link;
         let d = tempfile::tempdir()?;
         let root = d.path().join("install");
         fs::create_dir(&root)?;

@@ -1,5 +1,7 @@
 #[path = "combinatorial_tests.rs"]
 mod combinatorial_tests;
+#[path = "layout_tests.rs"]
+mod layout_tests;
 
 use super::*;
 use smoke::{click, fixture, frame};
@@ -34,6 +36,10 @@ fn row_id(name: &str) -> u32 {
 }
 
 fn show(a: &mut AppState, name: &str) -> Result<()> {
+    if !a.items().contains(&Item::Row(key(name))) {
+        a.activate(SETTINGS_ALL, 1, None)?;
+    }
+    ensure!(a.items().contains(&Item::Row(key(name))), "Missing {name}");
     a.focus = row_id(name);
     a.reveal = true;
     frame(a)?;
@@ -347,8 +353,157 @@ fn language_choices_save_and_reload() -> Result<()> {
 }
 
 #[test]
+fn compact_views_keep_settings_search_and_guards() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    a.set_row(key("language"), "zh-CN")?;
+    a.flush()?;
+    let before = saved(&a)?;
+    assert!(!a.all_settings);
+    a.goto(Page::Graphics);
+    a.guardrails.clear();
+    let counts = [12, 8, 9, 5, 5, 6];
+    for (page, expected) in PAGES.into_iter().filter(|p| p.list()).zip(counts) {
+        a.goto(page);
+        let common = a.items();
+        assert_eq!(common.iter().filter(|i| matches!(i, Item::Row(_))).count(), expected, "{page:?}");
+        a.activate(SETTINGS_ALL, 1, None)?;
+        let all = a.items();
+        assert!(common.iter().all(|i| all.contains(i)));
+        let total = all.iter().filter(|i| matches!(i, Item::Row(_))).count();
+        println!("{page:?} {expected} / {total}");
+        assert!(total > expected);
+        a.activate(SETTINGS_COMMON, 1, None)?;
+        assert_eq!(a.items(), common);
+    }
+    a.goto(Page::Graphics);
+    a.until = 0.;
+    frame(&mut a)?;
+    for name in ["rr_raw", "ray_reconstruction", "rr_mode", "upscaler_mode", "fg_backend", "fg_multiplier", "rt_ultra"] {
+        assert!(a.items().contains(&Item::Row(key(name))));
+    }
+    click(&mut a, SETTINGS_ALL)?;
+    assert!(a.all_settings);
+    a.goto(Page::PreLaunch);
+    a.until = 0.;
+    let hidden = key("minc_rt_slab_reuse");
+    assert!(a.items().contains(&Item::Row(hidden)));
+    a.open_choice = Some(hidden);
+    a.scroll = 500.;
+    frame(&mut a)?;
+    click(&mut a, SETTINGS_COMMON)?;
+    assert_eq!(a.open_choice, None);
+    assert_eq!(a.scroll, 0.);
+    assert!(!a.items().contains(&Item::Row(hidden)));
+    a.goto(Page::Graphics);
+    for query in ["光追分配优化", "minc_rt_slab_reuse"] {
+        a.input(Input::Search)?;
+        for c in query.chars() { a.input(Input::Char(c))?; }
+        assert!(a.items().contains(&Item::Row(hidden)));
+        a.input(Input::Key(27))?;
+        assert!(!a.all_settings && a.settings_search.is_empty());
+    }
+    assert_eq!(saved(&a)?, before);
+    let guard = frontier::Guardrail {
+        id: "latency_mode".into(),
+        title: "Latency mode".into(),
+        severity: frontier::GuardrailSeverity::Conflict,
+        detail: "这是一段多行兼容性说明，需要完整显示，不能盖住下方的操作按钮。".repeat(4),
+        fixes: vec![frontier::GuardrailFix {
+            label: "Disable latency mode".into(),
+            action: frontier::GuardrailFixAction::SetMovies("off".into()),
+        }; 3],
+    };
+    a.guardrails.push(guard);
+    assert!(a.items().contains(&Item::Row(key("latency_mode"))));
+    assert!(a.items().contains(&Item::Guard(0)));
+    a.focus = GUARD;
+    a.reveal = true;
+    a.until = 0.;
+    frame(&mut a)?;
+    let mut last = 0.;
+    for id in GUARD..GUARD + 3 {
+        let r = a.hits.iter().find(|h| h.node == id).context("Guard action")?.rect;
+        assert!(r.x > last && r.x + r.w <= 812.);
+        last = r.x + r.w;
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_headers_across_scales() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    for (w,h) in [(1024,680), (1280,800), (1600,1000), (1920,1200)] {
+        for lang in ["zh-CN", "en"] {
+            a.set_row(key("language"), lang)?;
+            for page in PAGES.into_iter().filter(|p| p.list()) {
+                a.goto(page);
+                for view in [SETTINGS_COMMON, SETTINGS_ALL] {
+                    a.activate(view, 1, None)?;
+                    a.toast("Settings saved".into(), Some("layout".into()));
+                    a.paint(OutputSpec::new(w,h,1))?;
+                    a.soft_publish();
+                    let undo = a.hits.iter().find(|h| h.node == UNDO).context("Undo button")?.rect;
+                    let scale = (w as f32 / 1280.).min(h as f32 / 800.);
+                    let bottom = h as f32 * 0.5 + 360. * scale;
+                    assert!(undo.y >= bottom && undo.y + undo.h <= h as f32);
+                    let mut edge = 0.;
+                    for id in [PIC_OPEN, SETTINGS_COMMON, SETTINGS_ALL, SETTINGS_SEARCH] {
+                        if id == PIC_OPEN && page != Page::Graphics { continue; }
+                        let r = a.hits.iter().find(|h| h.node == id).context("Header control")?.rect;
+                        assert!(r.x > edge && r.x + r.w <= w as f32, "{page:?} {lang} {w}");
+                        edge = r.x + r.w;
+                    }
+                    if lang == "zh-CN" && w == 1024 && page == Page::Graphics
+                        && let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+                        let img = a.software();
+                        let file = if view == SETTINGS_COMMON { "common.png" } else { "all.png" };
+                        image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+                            .context("View preview")?.save(PathBuf::from(out).join(file))?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn chinese_additional_views() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    a.set_row(key("language"), "zh-CN")?;
+    a.flush()?;
+    for page in [Page::Setup(1), Page::Setup(2), Page::Setup(3), Page::Shader,
+        Page::Saves, Page::Snapshots, Page::Achievements, Page::Launching] {
+        a.goto(page);
+        a.until = 0.;
+        a.paint(OutputSpec::new(1024,680,1))?;
+        a.soft_publish();
+        if let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+            let img = a.software();
+            image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+                .context("Chinese preview")?.save(PathBuf::from(out).join(format!("cn-{page:?}.png")))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn chinese_catalog_coverage() {
     let mut missing = std::collections::BTreeSet::new();
+    for s in ["Trainer", "Luau Script", "ASI Plugin", "Stream Asset", "Visual", "Native DLL", "Proxy DLL",
+        "Add folder", "Add files", "Enable filtered", "Disable filtered", "Confirm installation",
+        "Review mod import", "Cancel import", "Mod import complete", "Back to mods", "Previous",
+        "New 1    Replace 2    Unchanged 3    Notices 4", "Common", "All", "Manage presets", "Search all settings… (/)",
+        "Add game folder", "Change game folder", "Game setup wizard",
+        "No folder selected. Settings are available.",
+        "Desktop shortcut already exists", "Cannot find launcher executable",
+        "Missing launcher executable name", "shader, +3 more", "No settings match \"test\""]
+        .into_iter().chain(Section::ALL.map(Section::title)) {
+        assert_ne!(crate::zh::translate(s), s, "{s}");
+    }
     for row in ROWS.iter() {
         for text in [row.title.to_string(), row.help.into(), row.about.into()].into_iter().chain(row.choices().into_iter().map(|(_, title)| title)) {
             if text.chars().any(char::is_alphabetic) && crate::zh::translate(&text) == text {
@@ -360,6 +515,99 @@ fn chinese_catalog_coverage() {
     assert!(missing.is_empty(), "Untranslated settings: {missing:?}");
     let t = larp_ui::text::TextSystem::new();
     assert!(t.missing_glyphs("简体中文图形启动器设置").is_empty());
+    assert_eq!(crate::zh::translate("Suggested preset: Series X"), "推荐预设为 Series X");
+    assert_eq!(crate::zh::translate("Recommended for your 128 MiB GPU: Series X"), "独立显存 128 MiB，推荐预设为 Series X");
+}
+
+#[test]
+fn driving_sidebar_scroll_and_controls_across_scales() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    for lang in ["en", "zh-CN"] {
+        a.set_row(key("language"), lang)?;
+        a.goto(Page::Graphics);
+        a.until = 0.;
+        for (w, h) in [(1024, 680), (1280, 800), (1600, 1000), (1920, 1200)] {
+            for name in ["upscaler_mode", "rr_mode"] {
+                let id = row_id(name);
+                a.focus = id;
+                a.mode = InputMode::Keyboard;
+                a.hover = None;
+                a.preset_notice = Some("Long notice · 画质预设说明 ".repeat(55));
+                let spec = OutputSpec::new(w, h, 1);
+                a.paint(spec)?;
+                a.soft_publish();
+                assert!(a.detail_limit > 0.);
+                let view = a.detail_view.unwrap();
+                let export = a.hits.iter().find(|hit| hit.node == PRESET_EXPORT).unwrap().rect;
+                assert!(export.y >= view.y + view.h);
+                let scroll = a.scroll;
+                a.pointer = Some((view.x + 1., view.y + 1.));
+                a.wheel(-100.);
+                assert_eq!(a.detail_scroll, a.detail_limit);
+                assert_eq!(a.scroll, scroll);
+                a.input(Input::Key(33))?;
+                assert!(a.detail_scroll < a.detail_limit);
+                a.paint(spec)?;
+                a.soft_publish();
+                let import = a.hits.iter().find(|hit| hit.node == PRESET_IMPORT).unwrap().rect;
+                assert!(import.x + import.w <= export.x);
+                assert_eq!(import.y, export.y);
+                a.preset_notice = None;
+                a.mode = InputMode::Pointer;
+                a.hover = Some(id);
+                a.paint(spec)?;
+                a.soft_publish();
+                assert_eq!(a.detail_scroll, 0.);
+                assert_eq!(a.detail_row, id);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn chinese_minc_tuning_notes_and_render() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    a.set_row(key("language"), "zh-CN")?;
+    for k in ["rr_mode", "upscaler_mode"] {
+        let row = ROWS[key(k)];
+        for (value, _) in row.choices() {
+            if value == "default" { continue; }
+            let mut cfg = LmbConfig::default();
+            row.set(&mut cfg, &value);
+            let note = row.scale_note(&cfg.document());
+            assert!(!note.is_empty() && crate::zh::translate(note) != note, "{k} {value}");
+        }
+    }
+    a.hw.dedicated_mib = Some(12288);
+    a.save_now("Tuning preview", |cfg| {
+        cfg.display.resolution = "2560x1440".into();
+        cfg.graphics.rr_mode = "balanced".into();
+        Ok(())
+    })?;
+    for name in ["upscaler_mode", "rr_mode", "prewarm_tier", "minc_menu_native_fps", "minc_guide_layers", "minc_drive_trace", "minc_rt_slab_reuse", "minc_pad_backend"] {
+        a.goto(if name.starts_with("minc_pad_") { Page::Controls } else if matches!(name, "rr_mode" | "upscaler_mode") { Page::Graphics } else { Page::PreLaunch });
+        // Exercise the actual input-size line even on a test host without DLSS.
+        if let Some(f) = a.vram.as_mut() {
+            f.input = Some((1488, 832));
+            f.rr_scale = true;
+        }
+        assert!(a.vram.as_ref().is_some_and(|f| f.input.is_some()));
+        if let Some(f) = a.vram.as_mut() { f.last_budget = Some(11100); f.headroom = Some(815); }
+        a.until = 0.;
+        show(&mut a, name)?;
+        a.focus = row_id(name);
+        a.hover = None;
+        frame(&mut a)?;
+        if let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+            let img = a.software();
+            image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+                .context("Tuning preview")?.save(PathBuf::from(out).join(format!("cn-{name}.png")))?;
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -389,6 +637,20 @@ fn chinese_settings_search_and_layout() -> Result<()> {
     frame(&mut a)?;
     a.settings_search = "动态模糊".into();
     assert!(!a.items().is_empty());
+    Ok(())
+}
+
+#[test]
+fn performance_preview_pairs_rr_by_sequence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rr = "V9 rr seq=2 evaluated=42 resets=1 verdicts=4 raw=3 mismatches=1\n";
+    write_logs(dir.path(), "play.log.err", &format!("{rr}V9 perf seq=2 fps=42\n"))?;
+    let text = latest_performance(dir.path()).unwrap();
+    let detail = text.lines().nth(1).unwrap();
+    assert!(detail.contains("75.0%"));
+    assert!(crate::zh::translate(detail).contains("帧标记不匹配"));
+    write_logs(dir.path(), "play.log.err", &format!("{rr}V9 perf seq=3 fps=40\n"))?;
+    assert_eq!(latest_performance(dir.path()).unwrap().lines().count(), 1);
     Ok(())
 }
 
@@ -440,6 +702,8 @@ fn v9_diagnostics_controls_save_and_export() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let mut a = app(root)?;
+    a.set_row(key("language"), "zh-CN")?;
+    a.flush()?;
     click(&mut a, NAV + 8)?;
     frame(&mut a)?;
     click(&mut a, DIAG_PAGE)?;
@@ -457,29 +721,36 @@ fn v9_diagnostics_controls_save_and_export() -> Result<()> {
     }
     frame(&mut a)?;
     assert!(tab_active(&a, 8));
-    assert_eq!(diagnostic_flags(&a.cfg), [false; 4]);
-    for id in [DIAG_FIRST, DIAG_FIRST + 1, DIAG_FIRST + 2, DIAG_LAST, DIAG_ALL, DIAG_NONE, LOGS, DIAG_EXPORT] {
+    assert_eq!(diagnostic_flags(&a.cfg), [false; 6]);
+    for id in [DIAG_FIRST, DIAG_FIRST + 1, DIAG_FIRST + 2, DIAG_FIRST + 3, DIAG_FIRST + 4, DIAG_LAST, DIAG_ALL, DIAG_NONE, LOGS, DIAG_EXPORT] {
         assert!(!parts(&a, id).is_empty(), "missing diagnostics control {id}");
     }
     click(&mut a, DIAG_FIRST + 1)?;
-    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false, true, false, false]);
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false, true, false, false, false, false]);
+    frame(&mut a)?;
+    click(&mut a, DIAG_LAST)?;
+    assert_eq!(store::load_lmb(root)?.graphics.minc_pad_trace, "on");
+    frame(&mut a)?;
+    click(&mut a, DIAG_FIRST + 4)?;
+    assert_eq!(store::load_lmb(root)?.graphics.minc_drive_trace, "on");
     frame(&mut a)?;
     click(&mut a, DIAG_ALL)?;
-    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [true; 4]);
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [true; 6]);
     frame(&mut a)?;
     click(&mut a, DIAG_NONE)?;
-    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false; 4]);
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false; 6]);
     frame(&mut a)?;
     click(&mut a, BACK)?;
     assert_eq!(a.page, Page::Tools);
     write_logs(root, "play.log.err", "unrelated path\n")?;
     assert!(export_diagnostics(root).is_err());
-    write_logs(root, "play.log.err", "unrelated path\nV9 dlss5 seq=1 calls=22\nV9 queues frames=1\n")?;
+    write_logs(root, "play.log.err", "unrelated path\npad buttons slot=0 buttons=4 map=true\nV9 dlss5 seq=1 calls=22\nV9 queues frames=1\nV9 drive frame=3 dropped=0\nV9 memory peak_mib=1234 budget_mib=4567 headroom_mib=3333\nV9 xefg frame=3 reason=5 shown=1 evictions=0 result=0\nV9 slab pool=1 trim_bytes=0\n")?;
     let path = export_diagnostics(root)?;
     let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
     assert_eq!(zip.len(), 1);
     let contents = std::io::read_to_string(zip.by_name("play.log.err")?)?;
-    assert_eq!(contents, "V9 dlss5 seq=1 calls=22\nV9 queues frames=1\n");
+    assert!(contents.contains("pad buttons slot=0 buttons=4 map=true"));
+    assert_eq!(contents, "pad buttons slot=0 buttons=4 map=true\nV9 dlss5 seq=1 calls=22\nV9 queues frames=1\nV9 drive frame=3 dropped=0\nV9 memory peak_mib=1234 budget_mib=4567 headroom_mib=3333\nV9 xefg frame=3 reason=5 shown=1 evictions=0 result=0\nV9 slab pool=1 trim_bytes=0\n");
     Ok(())
 }
 
@@ -626,7 +897,7 @@ fn memory_and_prewarm_rows_persist_all_engine_choices() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut app = app(d.path())?;
     for memory in ["on", "auto", "off"] {
-        for tier in ["full", "fast", "off"] {
+        for tier in ["full", "smart", "essential", "fast", "off"] {
             app.save_now("Memory and shader prewarm", |cfg| {
                 ROWS[key("low_memory")].set(cfg, memory);
                 ROWS[key("prewarm_tier")].set(cfg, tier);
@@ -1566,7 +1837,7 @@ fn migration_tree_and_quarantine_banners() -> Result<()> {
 }
 
 #[test]
-fn update_banner_offers_preserving_update_or_download() -> Result<()> {
+fn minc_home_omits_official_updates_but_prelaunch_keeps_controls() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
     a.version = "v0.7.0".into();
@@ -1584,36 +1855,164 @@ fn update_banner_offers_preserving_update_or_download() -> Result<()> {
         total_bytes: None,
         source: Some("github".into()),
     });
-    frame(&mut a)?;
-    assert_eq!(
-        click(&mut a, UPDATE_OPEN)?,
-        Action::Draft(format!("{RELEASES}/tag/v0.7.1"))
-    );
-    assert!(a.banners().iter().any(|b| {
-        b.text.contains("v0.7.0 → v0.7.1 available")
-            && b.text.contains("Auto-updater")
-            && b.buttons == vec![(UPDATE_OPEN, "Release Notes"), (UPDATE_LATER, "Later")]
-    }));
+    for downloadable in [false, true] {
+        if downloadable {
+            a.update.as_mut().unwrap().asset_url = Some("https://example.invalid/lmb.zip".into());
+        }
+        a.goto(Page::Home);
+        a.until = 0.;
+        frame(&mut a)?;
+        assert!(a.banners().iter().all(|b| !b.text.contains("v0.7.1") && !b.text.contains("Auto-updater")));
+        for id in [UPDATE_APPLY, UPDATE_OPEN, UPDATE_SKIP, UPDATE_CHECK] {
+            assert!(parts(&a, id).is_empty(), "unexpected Home control {id}");
+        }
+        a.goto(Page::PreLaunch);
+        a.until = 0.;
+        frame(&mut a)?;
+        assert!(!parts(&a, UPDATE_CHECK).is_empty());
+        assert!(!parts(&a, UPDATE_SKIP).is_empty());
+        if downloadable {
+            assert!(!parts(&a, UPDATE_APPLY).is_empty());
+        } else {
+            assert_eq!(
+                click(&mut a, UPDATE_OPEN)?,
+                Action::Draft(format!("{RELEASES}/tag/v0.7.1"))
+            );
+        }
+    }
+    Ok(())
+}
 
-    a.update.as_mut().unwrap().asset_url = Some("https://example.invalid/lmb.zip".into());
-    frame(&mut a)?;
-    assert!(a.banners().iter().any(|b| {
-        b.buttons
-            == vec![
-                (UPDATE_APPLY, "Update & Restart"),
-                (UPDATE_OPEN, "Release Notes"),
-                (UPDATE_LATER, "Later"),
-            ]
-    }));
+#[test]
+fn setup_without_game_opens_home_and_keeps_graphics() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path().join("launcher");
+    let mut a = fixture(&root, None, root.join("art"))?;
+    let game = d.path().join("game");
+    fs::create_dir(&game)?;
+    fs::rename(root.join("title.exe"), game.join("title.exe"))?;
+    a.game = None;
+    a.titles.clear();
+    a.load_config();
+    assert_eq!(a.page, Page::Home);
+    assert!(a.writable() && a.game.is_none() && !a.cfg.meta.setup_done);
+    a.set_row(key("language"), "zh-CN")?;
+    a.flush()?;
+    a.until = 0.;
+    let preview = |a: &mut AppState, name: &str| -> Result<()> {
+        a.paint(OutputSpec::new(1024, 680, 1))?;
+        a.soft_publish();
+        if let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+            let img = a.software();
+            image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+                .context("No game preview")?.save(PathBuf::from(out).join(name))?;
+        }
+        Ok(())
+    };
+    preview(&mut a, "no-game-home.png")?;
+    assert!(parts(&a, GAME).is_empty());
+    assert_eq!(click(&mut a, BROWSE)?, Action::Pick);
+    assert!(a.game.is_none() && a.page == Page::Home);
+    click(&mut a, NAV + 1)?;
+    assert_eq!(a.page, Page::Graphics);
+    a.set_row(key("rr_mode"), "balanced")?;
+    a.flush()?;
+    assert!(saved(&a)?.meta.game_dir.is_empty());
 
-    // Clicking Later hides the Home banner for this session.
-    click(&mut a, UPDATE_LATER)?;
+    let mut reopened = AppState::open(&root, root.join("art"), true)?;
+    reopened.release = a.release.take();
+    reopened.banner = None;
+    reopened.load_config();
+    let mut a = reopened;
+    assert_eq!(a.page, Page::Home);
+    assert_eq!(a.cfg.graphics.rr_mode, "balanced");
+    assert!(a.game.is_none());
     frame(&mut a)?;
-    assert!(
-        !a.banners()
-            .iter()
-            .any(|b| b.buttons.iter().any(|(id, _)| *id == UPDATE_APPLY))
-    );
+    assert_eq!(click(&mut a, PLAY)?, Action::None);
+    assert_eq!(a.page, Page::Setup(1));
+    preview(&mut a, "no-game-picker.png")?;
+    assert_eq!(click(&mut a, NEXT)?, Action::None);
+    assert_eq!(a.page, Page::Graphics);
+    assert!(a.game.is_none() && a.launch.is_none());
+    for input in [Input::Key(27), Input::Pad(8192)] {
+        a.activate(GAME, 1, None)?;
+        assert_eq!(a.input(input)?, Action::None);
+        assert_eq!(a.page, Page::Home);
+    }
+    a.activate(GAME, 1, None)?;
+    frame(&mut a)?;
+    click(&mut a, BACK)?;
+    assert_eq!(a.page, Page::Home);
+    a.activate(GAME, 1, None)?;
+    assert!(a.choose(root.clone()).is_err());
+    a.choose(game.clone())?;
+    a.activate(NEXT, 1, None)?;
+    assert_eq!(a.page, Page::Setup(2));
+    a.activate(NEXT, 1, None)?;
+    a.activate(DONE, 1, None)?;
+    let cfg = saved(&a)?;
+    assert!(cfg.meta.setup_done);
+    assert_eq!(PathBuf::from(cfg.meta.game_dir), game);
+    assert_eq!(cfg.graphics.rr_mode, "balanced");
+    Ok(())
+}
+
+#[test]
+fn direct_game_folder_button_saves_changes_and_supports_undo() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path().join("launcher");
+    let mut a = fixture(&root, None, root.join("art"))?;
+    let first = d.path().join("游戏目录");
+    let second = d.path().join("other game");
+    fs::create_dir(&first)?;
+    fs::create_dir(&second)?;
+    fs::rename(root.join("title.exe"), first.join("title.exe"))?;
+    fs::write(second.join("other.exe"), [])?;
+    a.game = None;
+    a.titles.clear();
+    a.load_config();
+    a.set_row(key("upscaler_mode"), "ultra-quality")?;
+    a.flush()?;
+    for (w, h) in [(1024, 680), (1280, 800), (1920, 1200)] {
+        a.paint(OutputSpec::new(w, h, 1))?;
+        a.soft_publish();
+        let rect = |id| a.hits.iter().find(|h| h.node == id).unwrap().rect;
+        let play = rect(PLAY);
+        let add = rect(BROWSE);
+        assert_eq!(play.x, add.x);
+        assert!(play.y + play.h < add.y && add.y + add.h < rect(HOME_MODS_PILL).y);
+        assert!(parts(&a, GAME).is_empty());
+        assert_eq!(click(&mut a, BROWSE)?, Action::Pick);
+    }
+    a.choose(first.clone())?;
+    assert_eq!(a.page, Page::Home);
+    assert!(a.cfg.meta.setup_done && a.launch.is_none());
+    assert_eq!(PathBuf::from(saved(&a)?.meta.game_dir), first);
+    let mut reopened = AppState::open(&root, root.join("art"), true)?;
+    reopened.release = a.release.take();
+    reopened.banner = None;
+    reopened.load_config();
+    let mut a = reopened;
+    assert_eq!(a.page, Page::Home);
+    assert_eq!(a.game, Some(first.join("title.exe")));
+    frame(&mut a)?;
+    assert_eq!(click(&mut a, BROWSE)?, Action::Pick);
+    assert!(a.choose(root.clone()).is_err());
+    assert_eq!(PathBuf::from(saved(&a)?.meta.game_dir), first);
+    assert_eq!(a.game, Some(first.join("title.exe")));
+    a.goto(Page::PreLaunch);
+    frame(&mut a)?;
+    assert_eq!(click(&mut a, BROWSE)?, Action::Pick);
+    a.choose(second.clone())?;
+    assert_eq!(a.page, Page::PreLaunch);
+    assert_eq!(a.game, Some(second.join("other.exe")));
+    assert_eq!(PathBuf::from(saved(&a)?.meta.game_dir), second);
+    a.activate(UNDO, 1, None)?;
+    assert_eq!(a.game, Some(first.join("title.exe")));
+    assert_eq!(saved(&a)?.graphics.upscaler_mode, "ultra-quality");
+    frame(&mut a)?;
+    click(&mut a, GAME)?;
+    assert_eq!(a.page, Page::Setup(1));
     Ok(())
 }
 
@@ -1624,7 +2023,7 @@ fn setup_lists_titles_and_recommends_for_vram() -> Result<()> {
     a.goto(Page::Setup(1));
     a.hw.dedicated_mib = Some(8 * 1024);
     frame(&mut a)?;
-    assert!(!parts(&a, BROWSE).is_empty());
+    assert_eq!(click(&mut a, BROWSE)?, Action::Pick);
     click(&mut a, NEXT)?;
     assert_eq!(a.page, Page::Setup(2));
     assert_eq!(a.focus, PRESET + a.recommended() as u32);
@@ -1895,6 +2294,7 @@ fn verified_runtime_edits_and_preflight() -> Result<()> {
     a.goto(Page::Display);
     frame(&mut a)?;
     let slider = key("hdr_paper_white");
+    a.activate(SETTINGS_ALL, 1, None)?;
     a.save_now("HDR on", |c| {
         c.display.hdr = true;
         Ok(())
@@ -1912,6 +2312,149 @@ fn verified_runtime_edits_and_preflight() -> Result<()> {
     Ok(())
 }
 
+
+#[test]
+#[ignore = "Requires LMB_TEST_PACKAGE pointing at a packaged launcher ZIP"]
+fn minc_mod_package_no_game() -> Result<()> {
+    use std::io::Write;
+    let package = PathBuf::from(std::env::var_os("LMB_TEST_PACKAGE").context("LMB_TEST_PACKAGE")?);
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join(package.file_stem().unwrap());
+    zip::ZipArchive::new(fs::File::open(&package)?)?.extract(temp.path())?;
+    let mut a = AppState::open(&root, root.join("art"), true)?;
+    ensure!(a.writable() && a.game.is_none(), "Expected writable installation without game");
+    let src = temp.path().join("模组 资源");
+    fs::create_dir_all(src.join("目录 测试/scripts"))?;
+    fs::write(src.join("目录 测试/scripts/folder.luau"), "-- test")?;
+    fs::write(src.join("目录 测试/settings.cfg"), "x=1")?;
+    let install = |a: &mut AppState| -> Result<()> {
+        smoke::wait(a)?;
+        assert_eq!(a.page,Page::Mods);
+        frame(a)?;
+        click(a, MOD_CONFIRM)?;
+        smoke::wait(a)?;
+        frame(a)?;
+        click(a, MOD_CANCEL)?;
+        Ok(())
+    };
+    a.goto(Page::Mods);
+    frame(&mut a)?;
+    assert_eq!(click(&mut a, MOD_FOLDER)?,Action::PickModFolder);
+    a.import_mods(vec![src.join("目录 测试")])?;
+    install(&mut a)?;
+    let scripts = root.join("bin/scripts");
+    assert_eq!(fs::read(scripts.join("settings.cfg"))?, b"x=1");
+    let zip = src.join("模组测试.zip");
+    let mut z = zip::ZipWriter::new(fs::File::create(&zip)?);
+    for (name,content) in [("Pack/bin/scripts/试用.lua","-- test"),("Pack/bin/scripts/试用.ini","x=1"),("Pack/bin/scripts/inner/nested.lua","-- test"),("Pack/bin/mods/stream/test.ztd","demo")] {
+        z.start_file(name,zip::write::SimpleFileOptions::default())?;
+        z.write_all(content.as_bytes())?;
+    }
+    z.finish()?;
+    a.goto(Page::Home);
+    a.input(Input::DropFiles(vec![zip]))?;
+    install(&mut a)?;
+    assert!(scripts.join("试用.ini").is_file());
+    let entry = a.mod_inv.mods.iter().position(|m| m.name == r"inner\nested.lua").context("nested script")?;
+    frame(&mut a)?;
+    click(&mut a, MOD_ITEM_BASE + entry as u32*4 + 1)?;
+    assert!(scripts.join("disabled/inner/nested.lua").is_file());
+    fs::write(src.join("config.lua"), "-- test")?;
+    fs::write(src.join("config.toml"), "[mod]\nx=1")?;
+    a.input(Input::DropFiles(vec![src.join("config.lua"),src.join("config.toml")]))?;
+    install(&mut a)?;
+    assert_eq!(fs::read(scripts.join("config.toml"))?, b"[mod]\nx=1");
+    fs::write(src.join("folder.luau"), "-- new")?;
+    fs::write(src.join("bad.rar"), "bad")?;
+    a.import_mods(vec![src.join("folder.luau"),src.join("bad.rar")])?;
+    assert!(smoke::wait(&mut a).is_err());
+    assert_eq!(fs::read(scripts.join("folder.luau"))?,b"-- test");
+    drop(a);
+    let mut b = AppState::open(&root,root.join("art"),true)?;
+    b.goto(Page::Mods);
+    assert_eq!(b.mod_inv.mods.len(),5);
+    assert_eq!(b.mod_inv.active_count(),4);
+    Ok(())
+}
+
+#[test]
+fn minc_mod_review_cancel_confirm_batch() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let root = d.path();
+    let mut a = app(root)?;
+    a.goto(Page::Mods);
+    frame(&mut a)?;
+    assert_eq!(click(&mut a, MOD_FOLDER)?, Action::PickModFolder);
+    let dir = root.join("bin/scripts");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("one.lua"), b"before")?;
+    let script = root.join("one.lua");
+    let config = root.join("settings.toml");
+    fs::write(&script, b"after")?;
+    fs::write(&config, b"debug=false")?;
+    a.input(Input::DropFiles(vec![script.clone(),config.clone()]))?;
+    smoke::wait(&mut a)?;
+    assert!(a.mod_review.is_some());
+    frame(&mut a)?;
+    a.input(Input::Key(27))?;
+    assert!(a.mod_review.is_none());
+    assert_eq!(fs::read(dir.join("one.lua"))?, b"before");
+    assert!(!dir.join("settings.toml").exists());
+
+    let mut files = vec![script,config,root.join("example.ztd")];
+    fs::write(&files[2], b"assets")?;
+    for n in 0..9 {
+        let f = root.join(format!("mod-{n}.lua"));
+        fs::write(&f,b"print(1)")?;
+        files.push(f);
+    }
+    a.input(Input::DropFiles(files))?;
+    smoke::wait(&mut a)?;
+    for completed in [false,true] {
+        for lang in ["zh-CN","en"] {
+            a.set_row(key("language"), lang)?;
+            for (w,h) in [(1008,641),(1024,680),(1280,800),(1920,1080),(3440,1440),(1080,1920)] {
+                a.until = 0.;
+                a.paint(OutputSpec::new(w,h,1))?;
+                a.soft_publish();
+                layout_tests::check_layout(&a,w,h)?;
+                if (w,h)==(1280,800) && lang=="zh-CN"
+                    && let Some(out)=std::env::var_os("LMB_GUI_TEST_SCREENSHOTS") {
+                    let im=a.software();
+                    image::RgbaImage::from_raw(im.width,im.height,im.rgba).unwrap()
+                        .save(PathBuf::from(out).join(format!("review-{completed}.png")))?;
+                }
+            }
+        }
+        frame(&mut a)?;
+        click(&mut a, MOD_NEXT)?;
+        frame(&mut a)?;
+        click(&mut a, MOD_PREV)?;
+        frame(&mut a)?;
+        if !completed {
+            assert_eq!(fs::read(dir.join("one.lua"))?, b"before");
+            click(&mut a, MOD_CONFIRM)?;
+            smoke::wait(&mut a)?;
+        } else {
+            let Action::Open(path) = click(&mut a, MOD_BACKUP)? else { bail!("missing backup") };
+            assert_eq!(fs::read(path.join("bin/scripts/one.lua"))?,b"before");
+            click(&mut a, MOD_CANCEL)?;
+        }
+    }
+    assert_eq!(fs::read(dir.join("one.lua"))?, b"after");
+    assert_eq!(fs::read(dir.join("settings.toml"))?, b"debug=false");
+    frame(&mut a)?;
+    click(&mut a, MOD_FILTER_BASE+1)?;
+    frame(&mut a)?;
+    click(&mut a, MOD_DISABLE)?;
+    assert!(dir.join("disabled/one.lua").is_file());
+    assert!(root.join("bin/mods/stream/example.ztd").is_file());
+    frame(&mut a)?;
+    click(&mut a, MOD_ENABLE)?;
+    assert!(dir.join("one.lua").is_file());
+    Ok(())
+}
+
 #[test]
 fn mods_tab_dnd_gamepad_home_pill_and_crash_clean_launch() -> Result<()> {
     let d = tempfile::tempdir()?;
@@ -1924,6 +2467,12 @@ fn mods_tab_dnd_gamepad_home_pill_and_crash_clean_launch() -> Result<()> {
     a.input(Input::DropFiles(vec![dropped]))?;
     assert_eq!(a.page, Page::Mods);
     smoke::wait(&mut a)?;
+    assert!(!d.path().join("bin/scripts/incoming_script.luau").exists());
+    frame(&mut a)?;
+    click(&mut a, MOD_CONFIRM)?;
+    smoke::wait(&mut a)?;
+    frame(&mut a)?;
+    click(&mut a, MOD_CANCEL)?;
     assert!(d.path().join("bin/scripts/incoming_script.luau").is_file());
     assert_eq!(a.mod_inv.mods.len(), 1);
 
@@ -2212,6 +2761,7 @@ fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()
     assert!(matches!(a.update_check_state, UpdateCheckState::Skipped(_)));
 
     // Toggle update channel -> persists to lmb.toml [updates].
+    a.activate(SETTINGS_ALL, 1, None)?;
     a.activate(row_id("channel"), 1, None)?;
     a.flush()?;
     assert_eq!(saved(&a)?.updates.channel, "stable");
@@ -2287,6 +2837,8 @@ fn gui_update_apply_downloads_verifies_sha256_and_preserves_user_files() -> Resu
         source: Some("github".into()),
     });
 
+    a.goto(Page::PreLaunch);
+    a.until = 0.;
     frame(&mut a)?;
     click(&mut a, UPDATE_APPLY)?;
     assert!(a.task.as_ref().is_some_and(|t| t.update_progress.is_some()));
@@ -2502,6 +3054,7 @@ fn task4_sync_interval_hdr_1nit_tonemappers_and_classic_overlay_schema() -> Resu
     frame(&mut a)?;
     show(&mut a, "hdr")?;
     click(&mut a, row_id("hdr"))?;
+    a.activate(SETTINGS_ALL, 1, None)?;
     a.activate(row_id("hdr_paper_white"), 1, None)?;
     assert_eq!(a.cfg.display.hdr_paper_white, 204);
     a.activate(row_id("hdr_paper_white"), -1, None)?;
@@ -2942,6 +3495,8 @@ fn gui_update_rollback_button_restores_previous_version_and_lmb_toml() -> Result
         source: Some("github".into()),
     });
 
+    a.goto(Page::PreLaunch);
+    a.until = 0.;
     frame(&mut a)?;
     click(&mut a, UPDATE_APPLY)?;
     finish_task(&mut a)?;

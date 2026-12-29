@@ -50,7 +50,51 @@ fn pass(darken: bool) -> Result<&'static ComputePass, &'static str> {
     cached_pass(&PASS_ALBEDO, ROOT_ALBEDO, &helpers, SOURCE)
 }
 
+// Only the motion pass consumes reflector depth. Keep the full variant available
+// for that path, explicit depth requests and a failed compact compilation.
+fn compact_pass(darken: bool) -> Result<&'static ComputePass, &'static str> {
+    static PLAIN: OnceLock<Result<ComputePass, &'static str>> = OnceLock::new();
+    static ALBEDO: OnceLock<Result<ComputePass, &'static str>> = OnceLock::new();
+    let cache = if darken { &ALBEDO } else { &PLAIN };
+    if let Some(result) = cache.get() {
+        return result.as_ref().map_err(|&why| why);
+    }
+    let (root, helpers) = compact_source(darken);
+    cached_pass(cache, root, &helpers, SOURCE)
+}
+
+fn compact_source(darken: bool) -> (&'static str, String) {
+    let albedo = if darken { "#define GLASS_ALBEDO\n" } else { "" };
+    let helpers = format!("#define GLASS_COMPACT\n{albedo}{SURFACE}");
+    let root = if darken { ROOT } else {
+        "RootConstants(num32BitConstants=20, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0, numDescriptors=3))"
+    };
+    (root, helpers)
+}
+
+pub(super) fn compact_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool_default_off(&ON, "LARP_RR_COMPACT_GLASS", "compact glass guides")
+        && compact_pass(darken_albedo()).is_ok()
+}
+
+pub(super) fn compact_plan<'a>(
+    inputs: Inputs<'a>, targets: Targets<'a>, render: [u32; 2], camera: &Camera,
+) -> Result<Plan<'a>, &'static str> {
+    let b = bindings(inputs, targets, render, camera, darken_albedo())?;
+    let [specular, normals, hit] = b.guides;
+    let pass = compact_pass(b.albedo.is_some())?;
+    if let Some(a) = b.albedo {
+        pass.plan(b.reads, [specular, normals, hit, a], b.words, groups(render, 8), OutputState::Read)
+            .map(Plan::Plain)
+    } else {
+        pass.plan(b.reads, [specular, normals, hit], b.words, groups(render, 8), OutputState::Read)
+            .map(Plan::Compact)
+    }
+}
+
 pub(crate) fn prepare() -> Result<(), &'static str> {
+    let _ = compact_enabled();
     pass(darken_albedo()).map(|_| ())
 }
 
@@ -77,6 +121,7 @@ pub(crate) fn output(render: [u32; 2]) -> Result<ID3D12Resource, &'static str> {
 }
 
 pub(crate) enum Plan<'a> {
+    Compact(Prepared<'a, 4, 3, 20>),
     Plain(Prepared<'a, 4, 4, 20>),
     Albedo(Prepared<'a, 4, 5, 20>),
 }
@@ -84,6 +129,7 @@ pub(crate) enum Plan<'a> {
 impl Plan<'_> {
     pub(crate) fn record(self, list: &HostList) {
         match self {
+            Self::Compact(pass) => pass.record(list),
             Self::Plain(pass) => pass.record(list),
             Self::Albedo(pass) => pass.record(list),
         }
@@ -198,9 +244,15 @@ Texture2D<uint> owners_in : register(t3);
 RWTexture2D<float4> specular_out : register(u0);
 RWTexture2D<float4> normals_out : register(u1);
 RWTexture2D<float> hit_out : register(u2);
+#ifdef GLASS_COMPACT
+#ifdef GLASS_ALBEDO
+RWTexture2D<float4> albedo_out : register(u3);
+#endif
+#else
 RWTexture2D<float> reflector_out : register(u3);
 #ifdef GLASS_ALBEDO
 RWTexture2D<float4> albedo_out : register(u4);
+#endif
 #endif
 
 bool glass_surface(uint2 word) {
@@ -220,7 +272,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint2 layer = layer_in[id.xy];
     float glass_depth = asfloat(layer.y);
     float scene_depth = depth_in[id.xy];
+#ifndef GLASS_COMPACT
     reflector_out[id.xy] = scene_depth;
+#endif
     if (!glass_surface(layer) || glass_depth < scene_depth * 0.999) return;
 
     float3 n = unpack_normal(layer.x, false);
@@ -256,7 +310,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     specular_out[id.xy] = float4(spec, 1.0);
     normals_out[id.xy] = float4(n, roughness);
     hit_out[id.xy] = guide_distance(distance);
+#ifndef GLASS_COMPACT
     reflector_out[id.xy] = glass_depth;
+#endif
 #ifdef GLASS_ALBEDO
     float fresnel = saturate(max(spec.r, max(spec.g, spec.b)));
     float keep = saturate(1.0 - saturate(fresnel * 2.5 + 0.35 * (1.0 - roughness)));
@@ -274,6 +330,15 @@ mod tests {
         tests::{Fixture, READ, bytes_u16, bytes_u32},
     };
     use crate::rrraw::guides::tests::camera;
+
+    #[test]
+    fn rrraw_glass_compact_compiles_both_root_signatures() {
+        let f = Fixture::new();
+        for albedo in [false, true] {
+            let (root, helpers) = compact_source(albedo);
+            let _pass = f.pass(root, &helpers, SOURCE);
+        }
+    }
 
     #[test]
     fn rrraw_glass_writes_front_reflector_depth_and_rejects_geometry_behind_scene() {

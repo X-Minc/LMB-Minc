@@ -164,6 +164,7 @@ api! {
     num_touchpads: c"SDL_GetNumGamepadTouchpads" => unsafe extern "C" fn(Gamepad) -> c_int,
     num_fingers: c"SDL_GetNumGamepadTouchpadFingers" => unsafe extern "C" fn(Gamepad, c_int) -> c_int,
     touchpad_finger: c"SDL_GetGamepadTouchpadFinger" => unsafe extern "C" fn(Gamepad, c_int, c_int, *mut bool, *mut f32, *mut f32, *mut f32) -> bool,
+    serial: c"SDL_GetGamepadSerial" => unsafe extern "C" fn(Gamepad) -> *const c_char,
     get_gamepad_name: c"SDL_GetGamepadName" => unsafe extern "C" fn(Gamepad) -> *const c_char,
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
@@ -183,6 +184,8 @@ impl Api {
                 .unwrap_or_default(),
         };
         let path = folder.join("SDL3.dll");
+        let metadata = std::fs::metadata(&path).map_err(|why| format!("SDL3.dll unavailable at {} ({why})", path.display()))?;
+        tracing::info!(file=%path.display(), bytes=metadata.len(), "SDL3 runtime check");
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: a terminated path.
         let module = unsafe { LoadLibraryW(wide.as_ptr()) };
@@ -240,6 +243,7 @@ unsafe fn text(s: *const c_char) -> String {
 /// A slot's pad as the poll reads it.
 #[derive(Clone, Copy)]
 struct Snapshot {
+    identity: Option<u64>,
     state: PadState,
     connection: PadConnection,
     /// What is down, in [`Packets`]' layout.
@@ -266,22 +270,35 @@ pub(super) struct Sdl {
     packets: Packets,
     sampled: [Option<Snapshot>; PADS],
     xinput: host::Host,
+    preferred: [Option<PadState>; PADS],
 }
 
 impl Source for Sdl {
     fn pad(&mut self, slot: usize) -> Option<PadState> {
         if slot == 0 {
-            let sampled = *lock(&self.shared.pads);
+            let mut sampled = *lock(&self.shared.pads);
+            let mode = super::routing::mode();
+            if mode == super::routing::Mode::Prefer {
+                self.preferred = std::array::from_fn(|i| self.xinput.pad(i));
+            }
+            let use_xinput = super::routing::use_xinput(mode,
+                sampled.iter().any(Option::is_some), self.preferred.iter().any(Option::is_some));
+            if use_xinput { sampled.fill(None); }
             for (slot, (previous, next)) in self.sampled.into_iter().zip(sampled).enumerate() {
                 if previous.map(|pad| pad.connection) != next.map(|pad| pad.connection) {
                     self.packets.gone(slot);
                 }
             }
             self.sampled = sampled;
-            let use_xinput = self.sampled.iter().all(Option::is_none);
-            self.shared.xinput_active.store(use_xinput, Ordering::Release);
+            if self.shared.xinput_active.swap(use_xinput, Ordering::AcqRel) != use_xinput {
+                tracing::info!(use_xinput, "controller backend changed");
+                lock(&self.shared.rumble).fill(Some((0, 0)));
+            }
         }
         let Some(pad) = self.sampled[slot] else {
+            if super::routing::mode() == super::routing::Mode::Prefer {
+                return self.preferred[slot];
+            }
             self.packets.gone(slot);
             return if self.shared.xinput_active.load(Ordering::Relaxed) {
                 self.xinput.pad(slot)
@@ -302,6 +319,8 @@ impl Source for Sdl {
     fn keys(&mut self) -> Vec<KeyState> {
         host::keys()
     }
+
+    fn identity(&self, slot: usize) -> Option<u64> { self.sampled[slot].and_then(|s| s.identity) }
 
     fn connection(&self, slot: usize) -> PadConnection {
         self.sampled[slot].map_or(PadConnection::XInput, |pad| pad.connection)
@@ -354,6 +373,7 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
                 packets: Packets::default(),
                 sampled: [None; PADS],
                 xinput: host::Host::xinput_only(),
+                preferred: [None; PADS],
             }))
         }
         Ok(Err(why)) => Err(why),
@@ -412,6 +432,7 @@ fn sdl(native_playstation: bool) -> Result<(Api, String), String> {
 
 /// A pad SDL opened, in a slot.
 struct Pad {
+    identity: Option<u64>,
     id: u32,
     connection: u64,
     gamepad: Gamepad,
@@ -696,7 +717,16 @@ impl Thread<'_> {
             self.refused.opened(id);
             // SAFETY: an open gamepad; its name or null.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
-            tracing::info!(slot, "host pads: connected: {name}");
+            // SAFETY: on the SDL thread, while the gamepad is open.
+            let serial = unsafe { text((self.api.serial)(gamepad)) };
+            let identity = if vendor != 0 && product != 0 && serial.len() >= 6
+                && serial.chars().any(|c| c.is_ascii_hexdigit() && c != '0') {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                (vendor, product, serial).hash(&mut h);
+                Some(h.finish())
+            } else { None };
+            tracing::info!(slot, vendor, product, "host pads: connected: {name}");
             // SAFETY: SDL owns the open gamepad on this thread.
             let (kind, touch_counts) = unsafe {
                 let kind = input_kind(vendor, product, (self.api.gamepad_type)(gamepad));
@@ -709,6 +739,7 @@ impl Thread<'_> {
             let raw = Raw::read(&self.api, gamepad, kind, touch_counts);
             self.next_connection += 1;
             self.pads[slot] = Some(Pad {
+                identity,
                 id,
                 connection: self.next_connection,
                 gamepad,
@@ -721,6 +752,7 @@ impl Thread<'_> {
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
                 state: raw.state(),
+                identity,
                 connection: PadConnection::Sdl(self.next_connection),
                 down: raw.down(),
                 changes: self.changes[slot],
@@ -759,6 +791,7 @@ impl Thread<'_> {
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             snapshot[slot] = Some(Snapshot {
                 state: *state,
+                identity: None,
                 connection: PadConnection::Hid(id),
                 down: u32::from(host::xinput_buttons(state.buttons))
                     | u32::from(state.left_trigger >= 0.5) << 16
@@ -785,6 +818,7 @@ impl Thread<'_> {
                 self.changes[slot] = self.changes[slot].wrapping_add(1);
                 changed[slot] = Some(Snapshot {
                     state: raw.state(),
+                    identity: pad.identity,
                     connection: PadConnection::Sdl(pad.connection),
                     down: raw.down(),
                     changes: self.changes[slot],

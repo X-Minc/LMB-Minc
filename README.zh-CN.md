@@ -1,22 +1,24 @@
-# LMB-Minc 1.1.0
+# LMB-Minc 1.2.0
 
-[English](README.md) · **简体中文** · [更新记录](CHANGELOG.md) · [源码构建](BUILD.md)
+[English](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/README.md) · **简体中文** · [更新记录](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/CHANGELOG.md) · [源码构建](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/BUILD.md)
 
 LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，让你在支持 Direct3D 12 的 Windows x64 系统上运行 Xbox Series（GDK）游戏。请自行准备游戏文件。
 
-**1.1.0 新功能** · [切换启动器和 F10 语言](#界面语言) · [保存画质预设](#画质预设) · [调节灯光和曝光](#光照与渲染)
+**1.2.0** · [检查 Beer RR](#beer-rr-修复) · [界面语言](#界面语言) · [画质预设](#画质预设) · [光照与渲染](#光照与渲染)
 
 ## 快速开始
 
-1. 下载 [LMB-Minc-1.1.0-Win64.zip](https://github.com/X-Minc/LMB-Minc/releases/download/v1.1.0/LMB-Minc-1.1.0-Win64.zip)，完整解压到新目录。
+1. 下载 [LMB-Minc-1.2.0-Win64.zip](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/LMB-Minc-1.2.0-Win64.zip)，完整解压到新目录。
 2. 双击 `start-portable.cmd`。脚本会在安装目录中创建 `appdata` 文件夹，存放便携版应用数据。
-3. 在启动器中选择游戏目录，确认画质设置后启动游戏。首次安装时，性能悬浮窗和详细诊断默认关闭。
+3. 进入启动器后可直接调整设置。准备好游戏文件后，点 **开始游戏** 下方的 **添加游戏目录**。首次安装时，性能悬浮窗和详细诊断默认关闭。
 
-如需校验下载，在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.1.0-Win64.zip -Algorithm SHA256`，将结果与 [SHA-256 校验文件](https://github.com/X-Minc/LMB-Minc/releases/download/v1.1.0/LMB-Minc-1.1.0-Win64.zip.sha256) 核对。
+如需校验下载，在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.2.0-Win64.zip -Algorithm SHA256`，将结果与 [SHA-256 校验文件](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/LMB-Minc-1.2.0-Win64.zip.sha256) 核对。
 
-### 从 1.0.0 升级
+### 从 1.0.0、1.1.0 或 1.1.0 Hotfix 升级
 
 关闭游戏和启动器，备份存档、模组、`lmb.toml` 及已有的 `presets` 文件夹。先用新版默认设置启动，再恢复个人设置和预设。确认存档和模组正常后再清理旧目录。启动器中显示的 `0.8.1` 是上游引擎兼容版本，发布包版本见 `bin/BUILD.txt`。
+
+启动器和游戏直接使用手柄传入的按键布局。使用 BetterJoy 时，请在 BetterJoy 中设置面键，并在启动器选择 **控制 → 手柄输入后端 → 优先 XInput**。虚拟 Xbox 手柄断开后会回退到 SDL。
 
 ## 界面语言
 
@@ -31,6 +33,7 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 | 保存与管理 | 退出游戏，打开启动器的 **图形 → 画质预设管理**，点 **另存当前画质** 并命名。可覆盖、重命名或删除自定义预设。恢复默认画质会保留已保存的预设。 |
 | 游戏内切换 | 打开 **F10 → 图形 → 画质预设**，选择 5 套内置预设或按文件名排序的前 4 套有效自定义预设。重启游戏后整套设置生效。 |
 | 迁移到另一台电脑 | 导出 TOML 文件后在目标电脑的启动器中导入，核对显存预算。F10 将预设导出到 `presets` 文件夹，每次启动游戏时刷新列表。 |
+| 检查显存占用 | 切换画质时查看显存估算条与内部渲染尺寸。显存条上限为显卡总显存。实际用量会随场景变化，可在性能诊断页核对。 |
 
 自定义预设同时保存显示和图形设置，包括 DLSS 5、Beer RR、帧生成、光追、光照、SDR/HDR 曝光和显存管理。显示器编号保留本机设置。
 
@@ -48,11 +51,17 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 **DLSS 5** 需单独启用。按强度、结构、色调、皮肤的顺序，原始、自然和增强三档的参数分别为 `100/50/50/50`、`70/40/30/40` 和 `100/65/60/55`。其他组合显示为“自定义”。
 
+### Beer RR 修复
+
+游戏使用共享显存池时，Beer RR 现在也能初始化。引擎会单独分配反射资源，若无法确认分配路径，就回退到常规光线重构。本版还修复了复制水面反射数据时的同步问题。
+
+在支持的 RTX 显卡上，通过启动器开启 Beer RR 并重启游戏。打开 `logs/play.log.err`，看到 `LARP_RR_RAW_ARM ok=1` 表示初始化成功。要确认某一帧实际使用了 Beer RR，请检查 `LARP_RR_RAW_STAMP_VERDICT` 所在行是否包含 `raw=true`。
+
 ## 迁移存档和模组
 
 **存档**　打开 **工具 → 存档管理**，先点 **立即备份**。在“找到的存档目录”中选择 **导入**，或点 **从文件夹导入**，选择原来的 `saves` 文件夹。兼容目录通常为 `data/<TitleID>/saves/`。若格式不同，可尝试原启动器的导出功能。要撤销导入，可在 **存档管理 → 备份** 中恢复。
 
-**模组**　退出游戏，在 **模组 → 添加模组** 中选择可信来源的压缩包、目录或文件，也可以拖入启动器。按说明安装依赖，需要 VISE 时使用完整的 VISE Runner Bundle ZIP。每次启用一个模组并重启验证，保留新版的 `bin` 目录。读取依赖模组的存档前，请先装好对应模组。
+**模组**　退出游戏，在 **模组 → 添加模组** 中选择可信来源的压缩包、目录或文件，也可以拖入启动器。确认导入前请核对目标路径。更新会保留模组的停用状态和配套配置目录。按说明安装依赖，需要 VISE 时使用完整的 VISE Runner Bundle ZIP。每次启用一个模组并重启验证，保留新版的 `bin` 目录。读取依赖模组的存档前，请先装好对应模组。
 
 ## 性能诊断
 
@@ -64,10 +73,12 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 | DLSS 5 未按预期工作 | DLSS 5 神经渲染 | 实际后端、调用次数、失败码和历史重置 |
 | 切换画质后掉帧 | DLSS 画质切换 | 切换前 30 帧和切换后 120 帧的数据，需要在游戏中实际切档 |
 | 需要定位 GPU 耗时 | 详细 GPU 计时 | 图形和计算队列计时。与 DLSS 5 诊断同时开启可记录神经渲染的 GPU 耗时 |
+| 驾驶时出现卡顿 | 驾驶性能诊断 | 逐帧提交耗时、光追资源分配和 XeSS 结果 |
+| 地图和驾驶按键不一致 | 手柄按键诊断 | 输入设备、面键变化与地图状态 |
 
 详细 GPU 计时可能影响帧率。复现问题后退出游戏，**在下次启动游戏前**点击 **导出诊断 ZIP**，从 `logs` 目录取出压缩包。完成后可用 **全部关闭** 关闭诊断，性能悬浮窗需单独设为 **关**。
 
-如需导出 CSV，请在源码根目录运行 `node tools/perf-v9.cjs "C:\logs\play.log.err"`，将示例路径换成解压后的日志路径。详见[诊断字段与统计口径](https://github.com/X-Minc/LMB-Minc/blob/master/FEATURES.md)。
+如需导出 CSV，请在便携包或源码根目录运行 `node tools/perf-v9.cjs "C:\logs\play.log.err"`，将示例路径换成解压后的日志路径。详见[诊断字段与统计口径](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/FEATURES.md)。
 
 <details>
 <summary>单独关闭优化与已知问题</summary>
@@ -90,4 +101,4 @@ LARP_RESIDENCY_PRIORITY = "1" # 显存驻留优先级
 
 反馈问题时，请附上版本或提交号、显卡型号、驱动版本、分辨率、DLSS 档位、帧生成设置和复现步骤。分享日志前请检查并移除个人路径和账号信息。
 
-本项目由 X-Minc 独立维护，主线源码位于 `master`。许可证与第三方归属见源码中的 [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/LICENSE) 和 [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/CREDITS.md)，安装包内的对应说明位于 `bin/legal/`。
+本项目由 X-Minc 独立维护，主线源码位于 `master`。许可证与第三方归属见源码中的 [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/LICENSE) 和 [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/CREDITS.md)，安装包内的对应说明位于 `bin/legal/`。

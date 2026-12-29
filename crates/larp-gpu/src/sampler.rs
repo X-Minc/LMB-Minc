@@ -295,6 +295,8 @@ fn offset_for_curve(scale: f32, second: f32, floor: f32) -> f32 {
     }
     let log2_s = effective_scale.log2();
     let ramp = ((DLAA_SCALE - effective_scale) / (DLAA_SCALE - FULL_BIAS_SCALE)).clamp(0.0, 1.0);
+    // Ease into the native and fully biased regions without a slope jump.
+    let ramp = ramp * ramp * (3.0 - 2.0 * ramp);
     let target = (log2_s - ramp * (1.0 - DLSS_MIP_BIAS_EPSILON)).max(floor);
     let console_sec = (log2_s - 1.0).clamp(-2.0, 0.0);
     (target - console_sec).clamp(-1.0, 1.0)

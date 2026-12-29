@@ -128,7 +128,7 @@ impl ReleaseInfo {
         }
     }
 
-    /// Compact single-line changelog preview suitable for the Home banner.
+    /// Compact single-line changelog preview for the update details.
     pub fn notes_preview(&self, max_chars: usize) -> String {
         let mut pieces = Vec::new();
         for raw in self.notes.lines() {

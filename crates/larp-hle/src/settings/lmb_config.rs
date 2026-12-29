@@ -2366,7 +2366,7 @@ pub fn build_startup_plan(doc: &LmbDocument, bench: bool) -> LmbStartupPlan {
     }
     let prewarm = doc.get_str("graphics", "prewarm_tier").map(|pt| pt.trim().to_ascii_lowercase());
     match prewarm.as_deref() {
-        Some(tier @ ("essential" | "fast" | "off")) => push("LARP_PREWARM_TIER", tier.to_owned()),
+        Some(tier @ ("smart" | "essential" | "fast" | "off")) => push("LARP_PREWARM_TIER", tier.to_owned()),
         Some("none") => push("LARP_PREWARM_TIER", "off".to_owned()),
         Some("full") | None if low_memory => push("LARP_PREWARM_TIER", "essential".to_owned()),
         Some("full") => push("LARP_PREWARM_TIER", "full".to_owned()),

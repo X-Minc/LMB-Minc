@@ -95,6 +95,32 @@ fn detect_vise_status(root: &Path) -> ViseStatus {
     }
 }
 
+fn paired_files(base: &Path, skip: Option<&Path>) -> Vec<(PathBuf, String)> {
+    let mut dirs = vec![base.to_owned()];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        if no_link(&dir).is_err() {
+            continue;
+        }
+        for entry in read_dir_sorted(&dir) {
+            let path = entry.path();
+            if no_link(&path).is_err() || entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if !skip.is_some_and(|s| s.as_os_str().eq_ignore_ascii_case(path.as_os_str())) {
+                    dirs.push(path);
+                }
+            } else if path.is_file() {
+                if let Some(name) = path.strip_prefix(base).ok().and_then(Path::to_str) {
+                    files.push((path.clone(), name.to_owned()));
+                }
+            }
+        }
+    }
+    files
+}
+
 fn scan_pair(
     mods: &mut Vec<ModEntry>,
     dual_disabled_twins: &mut Vec<(String, PathBuf, String)>,
@@ -106,15 +132,7 @@ fn scan_pair(
     kind_fn: &dyn Fn(&str) -> ModKind,
 ) {
     let mut live_names = BTreeSet::new();
-    for entry in read_dir_sorted(&live_dir) {
-        let p = entry.path();
-        if !p.is_file() || no_link(&p).is_err() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("._") {
-            continue;
-        }
+    for (p, name) in paired_files(&live_dir, Some(&disabled_dir)) {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
             continue;
@@ -147,15 +165,7 @@ fn scan_pair(
         });
     }
 
-    for entry in read_dir_sorted(&disabled_dir) {
-        let p = entry.path();
-        if !p.is_file() || no_link(&p).is_err() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("._") {
-            continue;
-        }
+    for (p, name) in paired_files(&disabled_dir, None) {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
         if !exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
             continue;
@@ -791,6 +801,52 @@ pub fn scan(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> ModI
 
 /// Toggle a single mod entry ON/OFF atomically using `move_no_replace`.
 pub fn toggle_mod(root: &Path, entry: &ModEntry) -> Result<bool> {
+    let target = toggle_target(root, entry)?;
+    move_no_replace(&entry.path, &target)?;
+    Ok(!entry.enabled)
+}
+
+// Validate the full selection before moving anything. Undo completed moves in reverse order.
+pub fn toggle_filtered(root: &Path, entries: &[&ModEntry], enabled: bool) -> Result<usize> {
+    let mut moves = Vec::new();
+    for entry in entries {
+        if entry.enabled == enabled
+            || entry.protected
+            || entry.dual_copy
+            || entry.name.to_ascii_lowercase().starts_with("vise-")
+            || entry.name.eq_ignore_ascii_case("vise_menu.asi")
+            || entry.kind == ModKind::ProxyDll
+        {
+            continue;
+        }
+        let target = toggle_target(root, entry)?;
+        ensure!(
+            !target.try_exists()?,
+            "Duplicate destination: {}",
+            target.display()
+        );
+        moves.push((&entry.path, target));
+    }
+    for (i, (src, dst)) in moves.iter().enumerate() {
+        if let Err(e) = move_no_replace(src, dst) {
+            let mut failed = Vec::new();
+            for (old, new) in moves[..i].iter().rev() {
+                if move_no_replace(new, old).is_err() {
+                    failed.push(old.display().to_string());
+                }
+            }
+            ensure!(
+                failed.is_empty(),
+                "Batch restore failed: {}",
+                failed.join(", ")
+            );
+            return Err(e);
+        }
+    }
+    Ok(moves.len())
+}
+
+fn toggle_target(root: &Path, entry: &ModEntry) -> Result<PathBuf> {
     ensure!(
         !entry.protected,
         "Protected VISE core file cannot be toggled individually"
@@ -845,8 +901,7 @@ pub fn toggle_mod(root: &Path, entry: &ModEntry) -> Result<bool> {
         other => bail!("Unsupported mod folder '{other}'"),
     };
 
-    move_no_replace(&entry.path, &target)?;
-    Ok(!entry.enabled)
+    Ok(target)
 }
 
 /// Safely remove an installed mod file or pack directory (protects VISE core DLLs).

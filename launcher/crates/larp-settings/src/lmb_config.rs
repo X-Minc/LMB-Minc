@@ -240,6 +240,21 @@ pub struct GraphicsConfig {
     pub water_disturber_order: bool,
     pub ui_half: String,
     pub adaptive_memory: String,
+    pub minc_rr_model: String,
+    pub minc_mip_curve: String,
+    pub minc_guide_layers: String,
+    pub minc_compact_glass: String,
+    pub minc_drive_trace: String,
+    pub minc_pad_backend: String,
+    pub minc_pad_trace: String,
+    pub minc_menu_native_fps: String,
+    pub minc_submit_reuse: String,
+    pub minc_rt_slab_reuse: String,
+    pub minc_rt_local_memo: String,
+    pub minc_trim_backoff: String,
+    pub minc_scratch_pool: String,
+    pub minc_idle_mips: String,
+    pub minc_defer_trim: String,
     pub low_memory: String,
     pub prewarm_tier: String,
     pub vram_limit: String,
@@ -287,6 +302,21 @@ impl Default for GraphicsConfig {
             water_disturber_order: true,
             ui_half: "default".into(),
             adaptive_memory: "auto".into(),
+            minc_rr_model: "auto".into(),
+            minc_mip_curve: "auto".into(),
+            minc_guide_layers: "all".into(),
+            minc_compact_glass: "off".into(),
+            minc_drive_trace: "off".into(),
+            minc_pad_backend: "auto".into(),
+            minc_pad_trace: "off".into(),
+            minc_menu_native_fps: "on".into(),
+            minc_submit_reuse: "off".into(),
+            minc_rt_slab_reuse: "off".into(),
+            minc_rt_local_memo: "off".into(),
+            minc_trim_backoff: "off".into(),
+            minc_scratch_pool: "off".into(),
+            minc_idle_mips: "off".into(),
+            minc_defer_trim: "off".into(),
             low_memory: "auto".into(),
             prewarm_tier: "full".into(),
             vram_limit: "off".into(),
@@ -791,6 +821,21 @@ impl LmbConfig {
         }
         write_str(out, "ui_half", &copy.graphics.ui_half);
         write_str(out, "adaptive_memory", &copy.graphics.adaptive_memory);
+        write_str(out, "minc_rr_model", &copy.graphics.minc_rr_model);
+        write_str(out, "minc_mip_curve", &copy.graphics.minc_mip_curve);
+        write_str(out, "minc_guide_layers", &copy.graphics.minc_guide_layers);
+        write_str(out, "minc_compact_glass", &copy.graphics.minc_compact_glass);
+        write_str(out, "minc_drive_trace", &copy.graphics.minc_drive_trace);
+        write_str(out, "minc_pad_backend", &copy.graphics.minc_pad_backend);
+        write_str(out, "minc_pad_trace", &copy.graphics.minc_pad_trace);
+        write_str(out, "minc_menu_native_fps", &copy.graphics.minc_menu_native_fps);
+        write_str(out, "minc_submit_reuse", &copy.graphics.minc_submit_reuse);
+        write_str(out, "minc_rt_slab_reuse", &copy.graphics.minc_rt_slab_reuse);
+        write_str(out, "minc_rt_local_memo", &copy.graphics.minc_rt_local_memo);
+        write_str(out, "minc_trim_backoff", &copy.graphics.minc_trim_backoff);
+        write_str(out, "minc_scratch_pool", &copy.graphics.minc_scratch_pool);
+        write_str(out, "minc_idle_mips", &copy.graphics.minc_idle_mips);
+        write_str(out, "minc_defer_trim", &copy.graphics.minc_defer_trim);
         write_str(out, "low_memory", &copy.graphics.low_memory);
         write_str(out, "prewarm_tier", &copy.graphics.prewarm_tier);
         write_str(out, "vram_limit", &copy.graphics.vram_limit);
@@ -1648,6 +1693,21 @@ impl LmbConfig {
                 }
                 "ui_half" => self.graphics.ui_half = normalize_ui_half(&as_string(&val)),
                 "adaptive_memory" => self.graphics.adaptive_memory = as_string(&val).to_ascii_lowercase(),
+                "minc_rr_model" => self.graphics.minc_rr_model = as_string(&val).to_ascii_lowercase(),
+                "minc_mip_curve" => self.graphics.minc_mip_curve = as_string(&val).to_ascii_lowercase(),
+                "minc_guide_layers" => self.graphics.minc_guide_layers = as_string(&val).to_ascii_lowercase(),
+                "minc_compact_glass" => self.graphics.minc_compact_glass = as_string(&val).to_ascii_lowercase(),
+                "minc_drive_trace" => self.graphics.minc_drive_trace = as_string(&val).to_ascii_lowercase(),
+                "minc_pad_backend" => self.graphics.minc_pad_backend = as_string(&val).to_ascii_lowercase(),
+                "minc_pad_trace" => self.graphics.minc_pad_trace = as_string(&val).to_ascii_lowercase(),
+                "minc_menu_native_fps" => self.graphics.minc_menu_native_fps = as_string(&val).to_ascii_lowercase(),
+                "minc_submit_reuse" => self.graphics.minc_submit_reuse = as_string(&val).to_ascii_lowercase(),
+                "minc_rt_slab_reuse" => self.graphics.minc_rt_slab_reuse = as_string(&val).to_ascii_lowercase(),
+                "minc_rt_local_memo" => self.graphics.minc_rt_local_memo = as_string(&val).to_ascii_lowercase(),
+                "minc_trim_backoff" => self.graphics.minc_trim_backoff = as_string(&val).to_ascii_lowercase(),
+                "minc_scratch_pool" => self.graphics.minc_scratch_pool = as_string(&val).to_ascii_lowercase(),
+                "minc_idle_mips" => self.graphics.minc_idle_mips = as_string(&val).to_ascii_lowercase(),
+                "minc_defer_trim" => self.graphics.minc_defer_trim = as_string(&val).to_ascii_lowercase(),
                 "low_memory" => self.graphics.low_memory = as_string(&val).to_ascii_lowercase(),
                 "prewarm_tier" => self.graphics.prewarm_tier = as_string(&val).to_ascii_lowercase(),
                 "vram_limit" => self.graphics.vram_limit = as_string(&val).to_ascii_lowercase(),

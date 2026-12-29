@@ -243,6 +243,71 @@ static PRESENTS: AtomicBool = AtomicBool::new(false);
 
 /// The frames shown to each of the title's while XeSS FG generates now (0: not generating).
 static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
+// Unlike the HUD's last known multiplier, this describes only the last present.
+static MENU_SAMPLE: AtomicU32 = AtomicU32::new(0);
+const MENU_PROBE: u8 = 12;
+
+fn defer_menu_input(boosted: bool, paused: bool, previous_probe: bool) -> bool {
+    boosted && paused && !previous_probe
+}
+
+pub(crate) fn menu_sample() -> u32 {
+    MENU_SAMPLE.load(Relaxed)
+}
+
+fn menu_result(enabled: bool, tagged: bool, reason: u8, ok: bool, status: &PresentStatus) -> u32 {
+    if !ok || status.frame_gen_result < 0 {
+        return 0;
+    }
+    if enabled && tagged && status.is_frame_gen_enabled != 0 && status.frames_presented > 1 {
+        return status.frames_presented;
+    }
+    // Only a clean no-input pause qualifies. Never accelerate SDK failures,
+    // explicit off, format changes, untagged copies or a pending hand-off.
+    u32::from(!enabled && !tagged && matches!(reason, 1..=3 | 5 | MENU_PROBE)
+        && status.is_frame_gen_enabled == 0 && status.frames_presented <= 1)
+}
+static LAST_STATE: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn flight_state() -> u32 {
+    LAST_STATE.swap(0, Relaxed)
+}
+
+fn status_code(tagged: bool, streak: u8, ok: bool, status: &PresentStatus) -> u32 {
+    let active = ok && status.is_frame_gen_enabled != 0 && status.frame_gen_result >= 0;
+    let generated = if ok { status.frames_presented.saturating_sub(1).min(15) as u8 } else { 0 };
+    larp_core::flight::encode_fg_state(3, active, generated, tagged, streak)
+}
+
+#[test]
+fn native_menu_xess_distinguishes_generation_pause_and_failures() {
+    let mut s = PresentStatus { frames_presented: 2, is_frame_gen_enabled: 1, frame_gen_result: 0 };
+    assert_eq!(menu_result(true, true, 0, true, &s), 2);
+    assert_eq!(menu_result(false, false, 5, true, &s), 0);
+    s.frames_presented = 1;
+    s.is_frame_gen_enabled = 0;
+    for reason in 0..=12 {
+        let expected = u32::from(matches!(reason, 1..=3 | 5 | MENU_PROBE));
+        assert_eq!(menu_result(false, false, reason, true, &s), expected);
+        assert_eq!(menu_result(false, false, reason, false, &s), 0);
+    }
+    s.frame_gen_result = -1;
+    assert_eq!(menu_result(false, false, 5, true, &s), 0);
+    assert!(defer_menu_input(true, true, false));
+    assert!(!defer_menu_input(true, true, true));
+    assert!(!defer_menu_input(true, false, false));
+    assert!(!defer_menu_input(false, true, false));
+}
+
+#[test]
+fn driving_xess_status_does_not_claim_generated_frames_on_pause() {
+    let mut s = PresentStatus::default();
+    assert_eq!(status_code(false, 2, true, &s), 3 | 2 << 8);
+    s.frames_presented = 2;
+    s.is_frame_gen_enabled = 1;
+    assert_eq!(status_code(true, 0, true, &s), 3 | 4 | 8 | 16);
+    assert_eq!(status_code(false, 0, false, &s), 3);
+}
 /// If the user asked for a higher multiplier than Intel's SDK allows on this GPU
 /// (e.g. 3x/4x on NVIDIA/AMD, where Intel caps `libxess_fg` to 2x), stores the
 /// capped multiplier (`> 0`) so the overlay and logs can explain why.
@@ -383,6 +448,9 @@ struct Running {
     max_interpolated: u32,
     enabled: bool,
     tagged: bool,
+    reason: u8,
+    menu_probe: bool,
+    untagged_streak: u8,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
     /// Bounded queue of pooled `Arc<InputCopies>` kept alive across presents
@@ -594,6 +662,7 @@ fn in_turn(steps: &mut [&mut dyn FnMut() -> i32]) -> i32 {
 }
 
 fn retire(slot: &Mutex<Option<Running>>, presents: &AtomicBool) {
+    MENU_SAMPLE.store(0, Relaxed);
     let old = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
     presents.store(false, Release);
     SHOWN_EACH.store(0, Relaxed);
@@ -602,6 +671,7 @@ fn retire(slot: &Mutex<Option<Running>>, presents: &AtomicBool) {
 }
 
 fn install(slot: &Mutex<Option<Running>>, presents: &AtomicBool, running: Running) {
+    MENU_SAMPLE.store(0, Relaxed);
     let old = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(running);
     SHOWN_EACH.store(0, Relaxed);
     presents.store(true, Release);
@@ -761,7 +831,7 @@ pub(crate) fn swap_chain(
             interpolated,
             max_interpolated: supported.max(1),
             enabled: false,
-            tagged: false,
+            tagged: false, reason: 10, menu_probe: false, untagged_streak: 0,
             slept: None,
             kept: VecDeque::new(),
             meter: Meter::new(),
@@ -823,7 +893,8 @@ pub(crate) fn tag(
     r.tagged = false;
     let wanted_mult = live_multiplier();
     if wanted_mult < 2 {
-        if let Some(input) = crate::dlssfg::take_for_xefg() {
+        r.reason = 6;
+        if let Ok(input) = crate::dlssfg::take_for_xefg() {
             crate::host::retire(input.keep);
         }
         set_enabled(api, r, false);
@@ -839,20 +910,33 @@ pub(crate) fn tag(
             CAPPED_TO.store(if wanted_mult > actual { actual } else { 0 }, Relaxed);
         }
     }
-    let Some(input) = crate::dlssfg::take_for_xefg() else {
-        r.meter.untagged += 1;
-        set_enabled(api, r, false);
-        return None;
+    let input = match crate::dlssfg::take_for_xefg() {
+        Ok(input) => input,
+        Err(reason) => {
+            r.reason = reason;
+            r.meter.untagged += 1;
+            set_enabled(api, r, false);
+            return None;
+        }
     };
     let want = (if input.depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
         | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
         | (if input.vectors_at_output { INIT_HIGH_RES_MV } else { 0 });
     if want != r.flags {
+        r.reason = 7;
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(made = r.flags, frame = want, "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)");
         }
         set_enabled(api, r, false);
+        crate::host::retire(input.keep);
+        return None;
+    }
+    // Once native menu pacing has taken over, a lone 3D preview must not toggle
+    // the SDK twice. A second valid frame or leaving the menu resumes immediately.
+    // Retire this input normally; never re-submit its motion vectors later.
+    if !r.enabled && defer_menu_input(crate::frame::menu::active(), crate::qa_remote::native_pause_menu() || crate::frame::menu::world_map(), r.menu_probe) {
+        r.reason = MENU_PROBE;
         crate::host::retire(input.keep);
         return None;
     }
@@ -888,6 +972,7 @@ pub(crate) fn tag(
     };
     let list_hold: Box<dyn Any + Send> = Box::new(Arc::clone(&input.keep));
     keep_tagged_copy(&mut r.kept, input.keep, crate::host::retire);
+    r.reason = if succeeded(code) { 0 } else { 8 };
     if !succeeded(code) {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -950,8 +1035,21 @@ pub(crate) fn after_present() {
     // SAFETY: live contexts and room for the answer.
     unsafe {
         (api.xell_marker)(r.contexts.xell(), r.id, XELL_PRESENT_END);
-        (api.last_status)(r.contexts.fg, &mut status);
     }
+    // Store the SDK result before the meter consumes this present.
+    let rc = unsafe { (api.last_status)(r.contexts.fg, &mut status) };
+    let ok = succeeded(rc);
+    if !ok { status = PresentStatus::default(); }
+    MENU_SAMPLE.store(menu_result(r.enabled, r.tagged, r.reason, ok, &status), Relaxed);
+    r.untagged_streak = if r.tagged { 0 } else { r.untagged_streak.saturating_add(1) };
+    LAST_STATE.store(status_code(r.tagged, r.untagged_streak, ok, &status), Relaxed);
+    if crate::driving::enabled() {
+        let reason = if !ok { 11 } else if status.frame_gen_result < 0 { 9 } else { r.reason };
+        crate::driving::xefg(r.id, reason, status.frames_presented, if ok { status.frame_gen_result } else { rc });
+    }
+    r.tagged = false;
+    r.menu_probe = r.reason == MENU_PROBE;
+    r.reason = 10;
     r.id = r.id.wrapping_add(1);
     r.meter.presented(status.frames_presented);
     // The next frame starts here on the presenting thread: XeLL's wait for it.
@@ -1228,7 +1326,7 @@ mod context_tests {
     }
 
     fn running(contexts: Contexts) -> Running {
-        Running { contexts, id: 0, flags: MADE_FLAGS, interpolated: 1, max_interpolated: 1, enabled: false, tagged: false, slept: None, kept: VecDeque::new(), meter: Meter::new() }
+        Running { contexts, id: 0, flags: MADE_FLAGS, interpolated: 1, max_interpolated: 1, enabled: false, tagged: false, reason: 10, menu_probe: false, untagged_streak: 0, slept: None, kept: VecDeque::new(), meter: Meter::new() }
     }
 
     fn assert_none_leaked() {
@@ -1260,30 +1358,35 @@ mod context_tests {
         }
     }
 
-    fn software_queue() -> (&'static crate::host::Host, ID3D12CommandQueue) {
+    fn test_queue() -> (ID3D12Device, ID3D12CommandQueue) {
         use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC};
         larp_core::logging::init();
-        let host = crate::host::host().expect("software D3D12 device");
+        // Queue/fence tests only exercise the base D3D12 interfaces. They don't
+        // create any resources requiring the rendering host's enhanced barriers.
+        use windows::Win32::Graphics::{Direct3D::D3D_FEATURE_LEVEL_11_0, Direct3D12::D3D12CreateDevice};
+        let mut device: Option<ID3D12Device> = None;
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }.expect("D3D12CreateDevice");
+        let device = device.expect("D3D12 device");
         let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() };
-        let queue = unsafe { host.device.CreateCommandQueue(&desc) }.expect("CreateCommandQueue");
-        (host, queue)
+        let queue = unsafe { device.CreateCommandQueue(&desc) }.expect("CreateCommandQueue");
+        (device, queue)
     }
 
     #[test]
     fn a_queue_drains_only_once_the_work_before_it_has_run() {
-        let (host, queue) = software_queue();
-        let gate: ID3D12Fence = unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.expect("CreateFence");
+        let (device, queue) = test_queue();
+        let gate: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.expect("CreateFence");
         unsafe { queue.Wait(&gate, 1) }.expect("Wait");
-        let drained_while_closed = drained(&host.device, &queue, 100);
+        let drained_while_closed = drained(&device, &queue, 100);
         unsafe { gate.Signal(1) }.expect("Signal");
         assert!(!drained_while_closed);
-        assert!(drained(&host.device, &queue, DRAIN_WAIT_MS));
+        assert!(drained(&device, &queue, DRAIN_WAIT_MS));
     }
 
     #[test]
     fn a_fence_signalled_for_a_removed_device_is_not_a_drain() {
-        let (host, queue) = software_queue();
-        let fence: ID3D12Fence = unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.expect("CreateFence");
+        let (device, queue) = test_queue();
+        let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.expect("CreateFence");
         let wait = |event| unsafe { WaitForSingleObject(event, DRAIN_WAIT_MS) } == WAIT_OBJECT_0;
         let removed_read = std::cell::Cell::new(false);
         let removed = drain_on(&queue, &fence, wait, |_| {

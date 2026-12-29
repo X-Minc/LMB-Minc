@@ -76,6 +76,9 @@ pub(crate) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         .collect();
     place_after(&mut rows, "rr_raw", "ray_reconstruction");
     place_after(&mut rows, "fg_camera", "fg_multiplier");
+    place_after(&mut rows, "minc_rr_model", "rr_mode");
+    place_after(&mut rows, "minc_mip_curve", "sharpen_mode");
+    place_after(&mut rows, "minc_menu_native_fps", "prewarm_tier");
     rows
 });
 
@@ -93,6 +96,25 @@ fn place_after(rows: &mut Vec<Row>, key: &str, neighbour: &str) {
 
 fn about(key: &str) -> &'static str {
     match key {
+        "minc_rr_model" => "Auto keeps the engine preset. D, E and F request an RR model without changing resolution. Unsupported presets can fall back.",
+        "minc_mip_curve" => "Auto adjusts texture detail with render scale. Nyquist softens fine detail to reduce shimmering on distant lines.",
+        "minc_guide_layers" => "Use both layers for normal play. Glass only, water only and neither isolate optional guides for comparison. They do not disable reflections.",
+        "minc_compact_glass" => "Skip unused depth writes in Beer RR when no motion pass reads them. Disable if window reflections change.",
+        "minc_drive_trace" => "Record frame times, submission phases, RT allocations and generated frames. Export diagnostics after exiting. Logging adds overhead.",
+        "minc_pad_backend" => "Auto uses SDL first. With BetterJoy select Prefer XInput to use the virtual Xbox controller and fall back to SDL when it disconnects. Only SDL waits for SDL devices. If SDL fails to start, system input remains available.",
+        "minc_menu_native_fps" => "When frame generation pauses, raise the manual menu cap up to the previous output target or display refresh. Gameplay keeps its original cap.",
+        "minc_submit_reuse" => "Reuse bounded CPU storage for command submission. GPU resource lifetimes are unchanged.",
+        "minc_rt_slab_reuse" => "Skip undersized blocks and limit routine cleanup of recently reused blocks when memory allows. Urgent cleanup is unchanged.",
+        "minc_rt_local_memo" => "Reuse recent acceleration structure size queries on the same thread. All geometry updates still run.",
+        "minc_trim_backoff" => "Reduce repeated scans when no empty heaps are found. Budget loss and urgent pressure restore normal cleanup.",
+        "minc_scratch_pool" => "Reuse small buffers after GPU completion and CPU readback. Keeps a small amount of memory in reserve.",
+        "minc_idle_mips" => "Release idle detail levels after 45, 90 or 180 seconds during low pressure. Longer delays reduce reloading on return.",
+        "minc_defer_trim" => "Avoid waiting for unfinished GPU work when changing render size. Memory usage may briefly rise.",
+        "prewarm_tier" => "Full warms all pipelines. Smart prioritizes critical and unique shaders. Essential prepares core pipelines. Fast uses play history. Off compiles on demand.",
+        "rr_mode" => "With RR active this selects the whole scene's input size. Default follows upscaling quality.",
+        "upscaler_mode" => "Sets the internal resolution. An explicit RR quality takes priority while RR is active.",
+        "sharpen_mode" => "CAS adjusts local contrast. NIS uses NVIDIA sharpening. Both require sharpening strength above zero on DLSS.",
+        "sharpening" => "Start at zero. Increase gradually for soft edges. Strong sharpening can accentuate flicker and noise.",
         "language" => "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
         "fg_backend" => {
             "Auto picks for you: Streamline (Skodar) on RTX 40/50 with DLSS (RTX 20/30 too once the MFG Unlocker is installed), XeSS when XeSS is the upscaler, and FSR on AMD, Intel and everything else. Streamline (Skodar) is NVIDIA DLSS frame generation with multi-frame. DLSS NGX is the older NVIDIA path, 2x only. MVFG is the engine's own generator, 2x to 6x on any GPU. FSR runs on any GPU at 2x. XeSS reaches 4x on Intel Arc."
@@ -185,6 +207,36 @@ impl Row {
 
     pub(crate) fn listed(self) -> bool {
         self.key != "rr_rt_blend"
+    }
+
+    // Presentation only. Keep the registry, settings document and preset logic intact.
+    pub(crate) fn common(self) -> bool {
+        let keys: &[&str] = match self.section {
+            Section::Core => &[
+                "profile", "upscaler", "upscaler_mode", "ray_reconstruction", "rr_raw",
+                "rr_mode", "fg_backend", "fg_multiplier", "rt_ultra", "texture_detail",
+                "sharpening", "motion_blur",
+            ],
+            Section::Display => &[
+                "resolution", "window_mode", "frame_pacing", "frame_rate", "vsync",
+                "background_fps", "hdr", "hdr_brightness",
+            ],
+            Section::Controls => &[
+                "kbm_enabled", "keyboard_driving", "mixed_input", "prompts", "preset",
+                "first_person", "ds_haptics", "ds_triggers", "minc_pad_backend",
+            ],
+            Section::Overlay => &[
+                "language", "perf_overlay", "perf_overlay_style", "panel_corner", "enabled",
+            ],
+            Section::Advanced => &[
+                "dlss_nr", "dlss_nr_intensity", "rt_gi_ultra", "mfg_unlocker", "first_person_fov",
+            ],
+            Section::PreLaunch => &[
+                "console", "monitor", "movies", "low_memory", "prewarm_tier", "check_on_startup",
+            ],
+            Section::Raw => &[],
+        };
+        keys.contains(&self.key)
     }
 
     pub(crate) fn grants_addon(self) -> bool {
@@ -300,7 +352,33 @@ impl Row {
             .collect()
     }
 
+    pub(crate) fn scale_note(self, doc: &LmbDoc) -> &'static str {
+        if !matches!(self.key, "rr_mode" | "upscaler_mode") { return ""; }
+        match self.value(doc).as_str() {
+            "native" => "Native · 100% per side. Preserves fine detail with the highest rendering cost.",
+            "ultra-quality" => "Ultra quality · 77% per side. Favors fine detail over speed.",
+            "quality" => "Quality · 67% per side. Improves fine lines and distant detail over Balanced.",
+            "balanced" => "Balanced · 58% per side. Reduces GPU work. Fine details may shimmer in motion.",
+            "perf" => "Performance · 50% per side. Useful when GPU limited. Distant detail is softer.",
+            "ultra-perf" => "Ultra performance · 33% per side. Lowest input resolution with a visible loss of fine detail.",
+            _ => "",
+        }
+    }
+
     pub(crate) fn label(self, raw: &str) -> String {
+        match (self.key, raw) {
+            ("minc_pad_backend", "sdl") => return "SDL only".into(),
+            ("minc_pad_backend", "prefer") => return "Prefer XInput".into(),
+            ("minc_pad_backend", "xinput") => return "XInput only".into(),
+            ("minc_guide_layers", "all") => return "Both layers".into(),
+            ("minc_guide_layers", "glass") => return "Glass only".into(),
+            ("minc_guide_layers", "water") => return "Water only".into(),
+            ("minc_guide_layers", "none") => return "Neither layer".into(),
+            ("minc_mip_curve", "nyquist") => return "Nyquist (soft)".into(),
+            ("minc_rr_model", "d" | "e" | "f") => return format!("Model {}", raw.to_ascii_uppercase()),
+            ("minc_idle_mips", "45" | "90" | "180") => return format!("{raw} seconds"),
+            _ => {}
+        }
         if let Kind::Slider { unit, .. } = self.kind {
             return match (self.key, raw, unit) {
                 ("first_person_fov", "0", _) => "Default".into(),

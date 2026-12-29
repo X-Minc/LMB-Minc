@@ -186,6 +186,8 @@ fn smoke(source: &Path, out: &Path) -> Result<String> {
     ensure!(store::load_lmb(root)?.graphics.frame_generation == "off" && a.undo.is_some());
     draw(&mut a, "")?;
     click(&mut a, NAV + 5)?;
+    draw(&mut a, "")?;
+    click(&mut a, SETTINGS_ALL)?;
     a.focus = RAW_TOGGLE;
     a.reveal = true;
     draw(&mut a, "")?;

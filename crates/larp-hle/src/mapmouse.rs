@@ -430,7 +430,7 @@ unsafe fn is_map_active_at(base: usize, handler: u64, map_cam_override: u64, rec
 /// F10 menu is closed).
 pub fn is_map_active() -> bool {
     let base = BASE.load(Ordering::Acquire);
-    if base == 0 || crate::settings::is_open() {
+    if base == 0 || !*ON || crate::settings::is_open() {
         return false;
     }
     let handler = LIVE_MAP_HANDLER.load(Ordering::Acquire) as u64;
@@ -451,6 +451,7 @@ pub fn on_pad_stick() {
 }
 
 fn forget_map() {
+    larp_gpu::frame::map_visible(false);
     LIVE_MAP_HANDLER.store(0, Ordering::Release);
     LIVE_MAP_CAM.store(0, Ordering::Release);
     LAST_MAP_UPDATE_US.store(0, Ordering::Release);
@@ -474,6 +475,10 @@ unsafe extern "C" fn map_update_entered(regs: *mut Regs) {
         if is_map_handler_bound(base, handler) {
             LIVE_MAP_HANDLER.store(handler as usize, Ordering::Release);
             LAST_MAP_UPDATE_US.store(now_us(), Ordering::Release);
+            // Observe the bound widget on its own thread, even in controller-only mode.
+            if is_map_active_at(base, handler, 0, true) {
+                larp_gpu::frame::map_visible(true);
+            }
         } else if LIVE_MAP_HANDLER.load(Ordering::Relaxed) == handler as usize {
             forget_map();
         }
@@ -731,6 +736,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
         return;
     }
     LAST_MAP_UPDATE_US.store(now_us(), Ordering::Release);
+    larp_gpu::frame::map_visible(true);
     if !LOGGED_ACTIVE.swap(true, Ordering::Relaxed) {
         tracing::info!("mouse and keyboard: the world map is open (mouse cursor, click, drag and wheel on it)");
     }
@@ -1202,7 +1208,7 @@ pub(crate) fn pad() -> MapPad {
 /// gets no hook.
 pub unsafe fn install(base: usize) {
     let reticle = unsafe { install_virtual_hud_reticle(base) };
-    if !*ON {
+    if !*ON && std::env::var("LARP_MENU_NATIVE_FPS").as_deref() == Ok("0") {
         if reticle
             && bytes_match(base, MAP_DTOR_ENTRY, &MAP_DTOR_PROLOGUE)
             && let Err(e) = unsafe { callhook::hook_entry(base + MAP_DTOR_ENTRY, &MAP_DTOR_PROLOGUE, map_unbind_or_dtor_entered) }
@@ -1238,6 +1244,10 @@ pub unsafe fn install(base: usize) {
         if let Err(e) = callhook::hook_entry(base + MAP_DTOR_ENTRY, &MAP_DTOR_PROLOGUE, map_unbind_or_dtor_entered) {
             tracing::warn!(error = %e, "mouse and keyboard: map destructor hook not placed");
         }
+    }
+    if !*ON {
+        tracing::info!("world map visibility tracking only; mouse controls disabled");
+        return;
     }
     if !bytes_match(base, MAP_ADD_TARGET_DELTA, &MAP_ADD_TARGET_DELTA_PROLOGUE) {
         tracing::warn!("mouse and keyboard: the map's pan call differs: clicks only, no cursor, drag or wheel zoom");

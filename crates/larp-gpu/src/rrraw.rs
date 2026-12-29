@@ -4,6 +4,7 @@ pub(crate) mod guides;
 pub(crate) mod hit;
 pub(crate) mod indirect;
 pub(crate) mod layers;
+mod scratch;
 pub mod state;
 
 pub use state::{ArmReport, TitleMode, arm, armed, frame_token, issue_token, requested, wanted};
@@ -401,14 +402,12 @@ pub(crate) fn resolve_gpu_constant_slice<const N: usize>(
     read_constants(address, size).map(ConstantSlice::Cpu)
 }
 
-fn snapshot_water_bias(list: &HostList, source: energy::BufferSlice<'_>) -> Option<ID3D12Resource> {
+fn snapshot_water_bias(list: &HostList, source: energy::BufferSlice<'_>) -> Option<Arc<scratch::Lease>> {
     let size = surfaces::BIAS_BYTES as u64;
     energy::validate_slice(&source, size as u32).ok()?;
     let host = crate::host::host()?;
-    let buffer = hit::make_buffer(
-        &host.device, size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
-        D3D12_RESOURCE_STATE_COMMON,
-    ).ok()?;
+    let lease = scratch::take(list, &host.device, scratch::Kind::Water).ok()?;
+    let buffer = lease.buffer.clone();
     crate::barriers::flush(list);
     // A copy-only source cannot participate in a UAV barrier. Keep the full
     // shader-writer scope for GPU-writable sources, and order copies otherwise.
@@ -428,8 +427,7 @@ fn snapshot_water_bias(list: &HostList, source: energy::BufferSlice<'_>) -> Opti
     }
     list.mark_work();
     list.keep(source.resource);
-    list.keep(&buffer);
-    Some(buffer)
+    Some(lease)
 }
 
 fn stable_texture(extent: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resource, &'static str> {
@@ -616,10 +614,7 @@ pub(crate) fn dispatched(list: &HostList, program: u64, lookup: Lookup<'_>, boot
                     ConstantSlice::Cpu(bytes) => surfaces::Bias::of_bytes(&bytes),
                     gpu => {
                         let backing = gpu.gpu()?;
-                        let buffer = snapshot_water_bias(list, backing)?;
-                        surfaces::Bias::of_slice(energy::BufferSlice {
-                            resource: &buffer, offset: 0, size: surfaces::BIAS_BYTES as u32,
-                        })
+                        snapshot_water_bias(list, backing).map(surfaces::Bias::Snapshot)
                     }
                 }
             });
@@ -1470,6 +1465,7 @@ pub(crate) fn guide_hit(
 
 /// Drops what the chain holds of the title's resources, on the teardown of ray reconstruction.
 pub(crate) fn clear() {
+    scratch::clear();
     surfaces::clear();
     if !armed() {
         return;
@@ -1715,6 +1711,7 @@ mod tests {
         let snapshot = snapshot_water_bias(&list, energy::BufferSlice {
             resource: &source, offset: 0, size: size as u32,
         }).unwrap();
+        let snapshot = snapshot.buffer.clone();
         assert_ne!(snapshot, source);
         let readback = hit::make_buffer(
             &host.device, 4, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,

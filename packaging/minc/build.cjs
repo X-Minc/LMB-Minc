@@ -138,6 +138,7 @@ function assemble(work, sources, binaries, version, commit, launcherCommit = com
     const file = 'bin/presets/' + ini + '.ini'
     copy(join('packaging/frontier-launcher', file), join(stage, file))
   }
+  copy('tools/perf-v9.cjs', join(stage, 'tools/perf-v9.cjs'))
   copy('LICENSE', join(stage, 'bin/legal/LICENSE.txt'))
   const programs = {
     'bin/larp.exe': 'x86-64-v3.exe',

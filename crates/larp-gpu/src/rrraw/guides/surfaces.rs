@@ -420,6 +420,7 @@ pub(crate) fn access<'a>(
 #[derive(Clone)]
 pub(crate) enum Bias {
     Cpu(f32),
+    Snapshot(Arc<super::super::scratch::Lease>),
     Gpu { buffer: ID3D12Resource, offset: u64 },
 }
 
@@ -443,6 +444,9 @@ impl Bias {
     fn constants(&self) -> Constants<'_, f32> {
         match self {
             Self::Cpu(value) => Constants::Cpu(*value),
+            Self::Snapshot(lease) => Constants::Gpu(BufferSlice {
+                resource: &lease.buffer, offset: 0, size: BIAS_BYTES as u32,
+            }),
             Self::Gpu { buffer, offset } => Constants::Gpu(BufferSlice {
                 resource: buffer,
                 offset: *offset,
@@ -646,11 +650,31 @@ fn view_of(list: &HostList, lookup: Lookup<'_>, slot: Slot, kind: Kind) -> Optio
     TitleView::bound(list, lookup(slot.0, slot.1), true).filter(|view| view.kind == kind)
 }
 
+fn capture_mask(program: u64, mode: &str) -> bool {
+    match program {
+        state::WATER | state::WATER_SSR | state::WATER_RESOLVE => !matches!(mode, "glass" | "none"),
+        state::ALPHA_RESOLVE => !matches!(mode, "water" | "none"),
+        _ => false,
+    }
+}
+
+/// Only optional guide textures are isolated. The title's ray dispatches,
+/// sibling choice, opaque grid and history policy always stay intact.
 pub(crate) fn captures(program: u64) -> bool {
-    matches!(
-        program,
-        state::WATER | state::WATER_SSR | state::WATER_RESOLVE | state::ALPHA_RESOLVE
-    )
+    static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let mode = MODE.get_or_init(|| std::env::var("LARP_RR_SURFACE_GUIDES").unwrap_or_default().trim().to_ascii_lowercase());
+    capture_mask(program, mode)
+}
+
+#[test]
+fn rrraw_optional_guides_do_not_touch_opaque() {
+    for mode in ["all", "water", "glass", "none", ""] {
+        assert!(!capture_mask(state::OPAQUE, mode));
+        assert_eq!(capture_mask(state::ALPHA_RESOLVE, mode), !matches!(mode, "water" | "none"));
+        for p in [state::WATER, state::WATER_SSR, state::WATER_RESOLVE] {
+            assert_eq!(capture_mask(p, mode), !matches!(mode, "glass" | "none"));
+        }
+    }
 }
 
 pub(crate) fn note(
@@ -964,6 +988,9 @@ fn water_layer<'a>(
     depth_view(noted.depth.resource(), render)?;
     depth_view(scene.depth, render)?;
     ray_views(noted.hit.resource(), None, render, grid)?;
+    if let Bias::Snapshot(lease) = &noted.bias {
+        list.hold(Box::new(lease.clone()));
+    }
     let roughness_bias = noted.bias.constants();
     if let Constants::Gpu(slice) = &roughness_bias {
         validate_slice(slice, BIAS_BYTES as u32)?;

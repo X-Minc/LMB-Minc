@@ -2374,6 +2374,7 @@ fn pick_oversized_spare<T>(spares: &[T], len: u64, cap_of: impl Fn(&T) -> u64) -
 }
 
 struct Slab {
+    last_reuse: Option<std::time::Instant>,
     resource: ID3D12Resource,
     gpu: u64,
     len: u64,
@@ -2399,6 +2400,57 @@ struct Slabs {
     window: Option<(u64, u64)>,
 }
 
+fn slab_reuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_RT_SLAB_REUSE").as_deref() == Ok("1"))
+}
+
+#[derive(Default)]
+struct SlabStats {
+    requests: AtomicU64,
+    hits: AtomicU64,
+    created: AtomicU64,
+    bytes: AtomicU64,
+    create_us: AtomicU64,
+    recheck: AtomicU64,
+    trim_bytes: AtomicU64,
+}
+
+static SLAB_STATS: std::sync::LazyLock<[SlabStats; 4]> = std::sync::LazyLock::new(Default::default);
+
+fn slab_stats(pool: SlabPool, large: bool) -> &'static SlabStats {
+    &SLAB_STATS[2 * (pool as usize) + usize::from(large)]
+}
+
+pub(crate) fn report_slab_stats() {
+    if !crate::driving::enabled() { return; }
+    for (pool, s) in SLAB_STATS.iter().enumerate() {
+        let take = |v: &AtomicU64| v.swap(0, Ordering::Relaxed);
+        let requests = take(&s.requests);
+        let trimmed = take(&s.trim_bytes);
+        let created = take(&s.created);
+        let hits = take(&s.hits);
+        let bytes = take(&s.bytes);
+        let create_us = take(&s.create_us);
+        let recheck = take(&s.recheck);
+        if requests | trimmed | created | hits | bytes | create_us | recheck != 0 {
+            tracing::info!(target: "larp_gpu::perf",
+                "V9 slab pool={pool} requests={requests} hits={hits} created={created} bytes={bytes} create_us={create_us} recheck={recheck} trim_bytes={trimmed}");
+        }
+    }
+}
+
+fn slab_has_space(capacity: u64, used: u64, len: u64) -> bool {
+    capacity.saturating_sub(used) >= len
+}
+
+#[test]
+fn driving_slab_capacity_never_skips_a_possible_fit() {
+    assert!(slab_has_space(4096, 3840, 256));
+    assert!(!slab_has_space(4096, 4096, 256));
+    assert!(!slab_has_space(4096, 5000, 256));
+}
+
 impl Slabs {
     fn lease_in_place(&mut self, pool: SlabPool, len: u64) -> Option<Lease> {
         let regular = slab_size();
@@ -2421,10 +2473,15 @@ impl Slabs {
             }
             return None;
         }
-        if let Some((id, at)) = self.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at))) {
+        let skip_full = slab_reuse();
+        if let Some((id, at)) = self.by_id.iter_mut().find_map(|(&id, b)| {
+            if skip_full && !slab_has_space(b.len, b.used, len) { return None; }
+            b.free.take(len).map(|at| (id, at))
+        }) {
             return self.lease(pool, id, at, len, len);
         }
-        let spare = self.spares.pop()?;
+        let mut spare = self.spares.pop()?;
+        if skip_full { spare.last_reuse = Some(std::time::Instant::now()); }
         self.lease_new(pool, spare, len, len)
     }
 
@@ -2498,12 +2555,35 @@ fn drain_idle_rt_spares() -> (Vec<ID3D12Resource>, u64) {
 /// Periodic 1 Hz sweep hook (`host::sweep`): releases empty spare RT slabs and
 /// idle transient/live RT buffers whenever VRAM approaches or exceeds the card budget target (#87).
 pub(crate) fn trim_spare_slabs() {
-    let tight = crate::cardmem::figures().is_some_and(|f| f.idle_trim_due());
-    if !tight {
-        return;
-    }
+    trim_rt_spares(false);
+}
+
+pub(crate) fn routine_trim_spare_slabs() {
+    trim_rt_spares(true);
+}
+
+fn trim_rt_spares(routine: bool) {
+    let Some(mem) = crate::cardmem::figures().filter(|f| f.idle_trim_due()) else { return };
+    // Only the periodic sweep can retain one recently reused regular slab per pool.
+    // Allocation recovery, over-target pressure and explicit trims drain everything.
+    let keep = routine && slab_reuse() && !mem.near_target()
+        && mem.used.saturating_add(2 * SLAB) < mem.target();
     for pool in [SlabPool::Staging, SlabPool::Compact] {
-        let released = slabs(pool).drain_spares();
+        let released = {
+            let mut pool_state = slabs(pool);
+            let warm = if keep {
+                pool_state.spares.iter().rposition(|b| b.last_reuse.is_some_and(|t| t.elapsed().as_millis() < 1500))
+                    .map(|i| pool_state.spares.swap_remove(i))
+            } else { None };
+            let released = pool_state.drain_spares();
+            if let Some(warm) = warm { pool_state.spares.push(warm); }
+            released
+        };
+        if crate::driving::enabled() {
+            for block in &released {
+                slab_stats(pool, block.dedicated).trim_bytes.fetch_add(block.len, Ordering::Relaxed);
+            }
+        }
         if !released.is_empty() {
             C[C_SLABS_RELEASED].fetch_add(released.len() as u64, Ordering::Relaxed);
             crate::host::retire_release_many(released.into_iter().map(|b| (b.len as usize, b.resource)));
@@ -2599,11 +2679,15 @@ impl Lease {
 
     fn take_in(pool: SlabPool, size: u64) -> Option<Lease> {
         let len = size.max(1).next_multiple_of(256);
+        let stats = crate::driving::enabled().then(|| slab_stats(pool, len > slab_size() / 2));
+        if let Some(s) = stats { s.requests.fetch_add(1, Ordering::Relaxed); }
         if let Some(lease) = slabs(pool).lease_in_place(pool, len) {
+            if let Some(s) = stats { s.hits.fetch_add(1, Ordering::Relaxed); }
             return Some(lease);
         }
         let regular = slab_size();
         let (whole, oversized) = slab_alloc_size(pool, len, regular);
+        let began = stats.map(|_| std::time::Instant::now());
         let Some((resource, _)) = structure_buffer_in(whole, "ray tracing prebuilt structures", false, crate::heaps::Kind::CardSlabs) else {
             return slabs(pool).lease_in_place(pool, len);
         };
@@ -2611,12 +2695,18 @@ impl Lease {
         // SAFETY: a live buffer.
         let gpu = unsafe { resource.GetGPUVirtualAddress() };
         C[C_SLABS_MADE].fetch_add(1, Ordering::Relaxed);
-        let made = Slab { resource, gpu, len: whole, free: Runs::new(whole), used: 0, dedicated: oversized };
+        if let (Some(s), Some(began)) = (stats, began) {
+            s.created.fetch_add(1, Ordering::Relaxed);
+            s.bytes.fetch_add(whole, Ordering::Relaxed);
+            s.create_us.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        let made = Slab { last_reuse: None, resource, gpu, len: whole, free: Runs::new(whole), used: 0, dedicated: oversized };
         let room = if oversized { whole } else { len };
         let (lease, unused) = {
             let mut s = slabs(pool);
             match s.lease_in_place(pool, len) {
                 Some(lease) => {
+                    if let Some(stats) = stats { stats.recheck.fetch_add(1, Ordering::Relaxed); }
                     let unused = s.keep_spare(pool, made);
                     (Some(lease), unused)
                 }

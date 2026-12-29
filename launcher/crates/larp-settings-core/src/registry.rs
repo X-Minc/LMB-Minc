@@ -264,6 +264,9 @@ registry! {
         HdrPaperWhite, "display", "hdr_paper_white", "HDR paper white", Live, UserPersonal, int(80, 500, 1, "nits"), "203", Engine("LARP_HDR_PAPER_WHITE");
         HdrBrightness, "display", "hdr_brightness", "HDR brightness", Live, UserPersonal, floats(&[0.25, 0.5, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15, 1.20, 1.25, 1.30, 1.35, 1.40, 1.45, 1.50, 1.55, 1.60, 1.65, 1.70, 1.75, 1.80, 1.85, 1.90, 1.95, 2.0, 2.5, 3.0, 4.0]), "1", Engine("LARP_HDR_BRIGHTNESS");
     }
+    Controls / Standard / LauncherOnly {
+        PadBackend, "graphics", "minc_pad_backend", "Controller backend", Restart, UserPersonal, choices!("auto", "sdl", "prefer", "xinput"), "auto", Backend::LauncherOnly;
+    }
     Controls / Standard / Both {
         KbmEnabled, "controls", "kbm_enabled", "Keyboard and mouse", Live, UserPersonal, Kind::Bool, "on", Engine("LARP_CONTROLS");
         KeyboardDriving, "controls", "keyboard_driving", "Keyboard driving", Live, UserPersonal, Kind::Bool, "off", Engine("keyboard_driving");
@@ -320,12 +323,29 @@ registry! {
         ViceCityPack, "addons", "vice_city_pack", "Vice City Pack", Restart, UserPersonal, Kind::Bool, "off", Backend::LauncherOnly;
         ExtraIds, "addons", "extra_ids", "Other add-on IDs", Restart, UserPersonal, Kind::Text, "", Backend::LauncherOnly;
         LowMemory, "graphics", "low_memory", "Memory mode", Restart, Quality, choices!("auto", "on", "off"), "auto", Backend::LauncherOnly;
-        PrewarmTier, "graphics", "prewarm_tier", "Shader prewarm", Restart, UserPersonal, choices!("full", "essential", "fast", "off"), "full", Backend::LauncherOnly;
+        PrewarmTier, "graphics", "prewarm_tier", "Shader prewarm", Restart, UserPersonal, choices!("full", "smart", "essential", "fast", "off"), "full", Backend::LauncherOnly;
         VramLimit, "graphics", "vram_limit", "VRAM cap", Restart, Quality, choices!("off", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95"), "off", Engine("LARP_CARD_BUDGET_PERCENT");
         ShaderReplace, "graphics", "shader_replace", "Shader replacements", Restart, UserPersonal, choices!("auto", "on", "off"), "auto", Backend::LauncherOnly;
         UiHalf, "graphics", "ui_half", "HUD and UI resolution", Restart, Quality, choices!("default", "off"), "default", Backend::LauncherOnly;
         CheckUpdates, "updates", "check_on_startup", "Check for updates", Restart, UserPersonal, Kind::Bool, "on", Backend::LauncherOnly;
         UpdateChannel, "updates", "channel", "Update channel", Restart, UserPersonal, choices!("auto", "stable", "experimental"), "auto", Backend::LauncherOnly;
+    }
+    Graphics / Standard / LauncherOnly {
+        RrModel, "graphics", "minc_rr_model", "RR model preset", Restart, UserPersonal, choices!("auto", "d", "e", "f"), "auto", Backend::LauncherOnly;
+        MipCurve, "graphics", "minc_mip_curve", "Texture detail curve", Restart, UserPersonal, choices!("auto", "nyquist"), "auto", Backend::LauncherOnly;
+    }
+    PreLaunch / Standard / LauncherOnly {
+        GuideLayers, "graphics", "minc_guide_layers", "Beer RR surface guides", Restart, UserPersonal, choices!("all", "glass", "water", "none"), "all", Backend::LauncherOnly;
+        CompactGlass, "graphics", "minc_compact_glass", "Compact glass guides", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        DriveTrace, "graphics", "minc_drive_trace", "Driving diagnostics", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        SubmitReuse, "graphics", "minc_submit_reuse", "Reuse submission storage", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        RtSlabReuse, "graphics", "minc_rt_slab_reuse", "RT allocation reuse", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        RtLocalMemo, "graphics", "minc_rt_local_memo", "Local RT size cache", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        TrimBackoff, "graphics", "minc_trim_backoff", "Adaptive empty heap scan", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        ScratchPool, "graphics", "minc_scratch_pool", "Reuse RR buffers", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        IdleMips, "graphics", "minc_idle_mips", "Idle texture cleanup", Restart, UserPersonal, choices!("off", "45", "90", "180"), "off", Backend::LauncherOnly;
+        DeferTrim, "graphics", "minc_defer_trim", "Deferred cleanup on scale change", Restart, UserPersonal, choices!("off", "on"), "off", Backend::LauncherOnly;
+        MenuNativeFps, "graphics", "minc_menu_native_fps", "Map and pause menu FPS", Restart, UserPersonal, choices!("off", "on"), "on", Backend::LauncherOnly;
     }
 }
 

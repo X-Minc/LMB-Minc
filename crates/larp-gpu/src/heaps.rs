@@ -631,6 +631,9 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
         }
         h.free.insert(at, len);
         let is_empty = h.empty();
+        if is_empty && kind.on_card() {
+            EMPTY_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if is_empty {
             h.empty_since = Some(std::time::Instant::now());
         }
@@ -645,6 +648,12 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
     if let Some(heap) = released {
         release_heap(kind, heap);
     }
+}
+
+static EMPTY_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn empty_epoch() -> u64 {
+    EMPTY_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn release_heap(kind: Kind, heap: Heap) {

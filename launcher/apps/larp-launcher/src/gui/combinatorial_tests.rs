@@ -162,6 +162,7 @@ fn all_registry_rows_keep_their_canonical_locations_defaults_and_domains() -> Re
             .find(|p| p.section() == Some(row.section))
             .unwrap();
         a.goto(page);
+        a.activate(SETTINGS_ALL, 1, None)?;
         assert_eq!(
             a.items().contains(&Item::Row(i)),
             def.id != SettingId::RrRtBlend,
@@ -216,6 +217,12 @@ fn all_registry_rows_keep_their_canonical_locations_defaults_and_domains() -> Re
         let i = key(raw.key);
         assert!(a.items().contains(&Item::Row(i)), "{}", raw.key);
         assert_eq!(ROWS[i].help, "Takes effect on game restart.", "{}", raw.key);
+        assert!((ROW..TITLE).contains(&(ROW + i as u32)));
+        if i >= ROWS.len() - 4 {
+            a.activate(ROW + i as u32, 1, None)?;
+            assert_eq!(a.page, Page::Experimental);
+            if a.dropdown(i) { assert_eq!(a.open_choice.take(), Some(i)); }
+        }
         a.set_row(i, raw.choices[0].text)?;
         assert!(a.settings.get("raw_block", raw.key).is_some());
     }
@@ -1084,6 +1091,8 @@ fn fg_camera_sits_beside_frame_generation_with_named_choices_and_saves() -> Resu
     );
 
     a.goto(Page::Graphics);
+    assert!(!a.items().contains(&Item::Row(camera)));
+    a.activate(SETTINGS_ALL, 1, None)?;
     let shown = a.items();
     let at = |name: &str| shown.iter().position(|item| *item == Item::Row(key(name)));
     assert!(at("fg_multiplier").is_some());
@@ -1157,6 +1166,7 @@ fn dualsense_ps5_feel_is_a_controls_choice_that_defaults_to_auto_and_saves() -> 
     };
 
     a.goto(Page::Controls);
+    a.activate(SETTINGS_ALL, 1, None)?;
     assert!(a.items().contains(&Item::Row(feel)));
     assert_eq!(a.value_label(feel), "Auto");
     assert_eq!(controls(root)?, None);

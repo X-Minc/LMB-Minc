@@ -1955,6 +1955,42 @@ pub fn v07_env(root: &Path, cfg: &LmbConfig, host: &Host) -> Result<(Map<String>
     if matches!(memory, "conservative" | "balanced" | "performance" | "off") {
         out.insert("LARP_ADAPTIVE_MEMORY".into(), memory.into());
     }
+    match cfg.graphics.minc_rr_model.as_str() {
+        "d" | "e" | "f" => { out.insert("LARP_DLSS_RR_PRESET".into(), cfg.graphics.minc_rr_model.clone()); }
+        _ => {}
+    }
+    match cfg.graphics.minc_mip_curve.as_str() {
+        "nyquist" => { out.insert("LARP_TEXTURE_BIAS".into(), cfg.graphics.minc_mip_curve.clone()); }
+        _ => {}
+    }
+    match cfg.graphics.minc_guide_layers.as_str() {
+        "glass" | "water" | "none" => { out.insert("LARP_RR_SURFACE_GUIDES".into(), cfg.graphics.minc_guide_layers.clone()); }
+        _ => {}
+    }
+    match cfg.graphics.minc_compact_glass.as_str() {
+        "on" => { out.insert("LARP_RR_COMPACT_GLASS".into(), "1".into()); }
+        _ => {}
+    }
+    if cfg.graphics.minc_drive_trace == "on" { out.insert("LARP_DRIVE_TRACE".into(), "1".into()); }
+    if matches!(cfg.graphics.minc_pad_backend.as_str(), "sdl" | "prefer" | "xinput") { out.insert("LARP_PAD_BACKEND".into(), cfg.graphics.minc_pad_backend.clone()); }
+    if matches!(cfg.graphics.minc_pad_trace.as_str(), "on") { out.insert("LARP_PAD_TRACE".into(), "1".into()); }
+    if cfg.graphics.minc_menu_native_fps == "off" { out.insert("LARP_MENU_NATIVE_FPS".into(), "0".into()); }
+    if cfg.graphics.minc_submit_reuse == "on" { out.insert("LARP_SUBMIT_REUSE".into(), "1".into()); }
+    if cfg.graphics.minc_rt_slab_reuse == "on" { out.insert("LARP_RT_SLAB_REUSE".into(), "1".into()); }
+    if cfg.graphics.minc_rt_local_memo == "on" { out.insert("LARP_RT_LOCAL_MEMO".into(), "1".into()); }
+    if cfg.graphics.minc_trim_backoff == "on" { out.insert("LARP_TRIM_BACKOFF".into(), "1".into()); }
+    match cfg.graphics.minc_scratch_pool.as_str() {
+        "on" => { out.insert("LARP_RR_SCRATCH_POOL".into(), "1".into()); }
+        _ => {}
+    }
+    match cfg.graphics.minc_idle_mips.as_str() {
+        "45" | "90" | "180" => { out.insert("LARP_KEPT_MIP_TTL_S".into(), cfg.graphics.minc_idle_mips.clone()); }
+        _ => {}
+    }
+    match cfg.graphics.minc_defer_trim.as_str() {
+        "on" => { out.insert("LARP_DEFER_SCALE_TRIM".into(), "1".into()); }
+        _ => {}
+    }
     pipeline::bootstrap_mfg_unlocker(root, cfg, &host.gpu, &effective, &mut out);
     for (key, value) in &cfg.overrides {
         let key = key.trim().to_ascii_uppercase();
@@ -2165,7 +2201,7 @@ pub fn scoped_env(
     if let Some(tier) = opt
         .get("launcher_prewarm_tier")
         .map(|s| s.to_ascii_lowercase())
-        .filter(|s| matches!(s.as_str(), "full" | "essential"))
+        .filter(|s| matches!(s.as_str(), "full" | "smart" | "essential"))
     {
         out.insert("LARP_PREWARM_TIER".into(), tier);
     }
@@ -4010,6 +4046,8 @@ fn v07_env_exports_bootstrap_paths_beer_rr_guards_and_explicit_overrides_only() 
     let root = dir.path();
     let mut doc = LmbDoc::new();
     for def in REGISTRY {
+        // Explicit Minc environment overrides have a dedicated round-trip test.
+        if def.key.starts_with("minc_") { continue; }
         let value = match def.kind {
             Kind::Bool if def.default == "on" => "off",
             Kind::Bool => "on",
@@ -4158,6 +4196,44 @@ fn v07_env_sets_mimalloc_large_pages_by_default_and_respects_overrides_and_low_m
             .map(String::as_str),
         Some("1")
     );
+    Ok(())
+}
+
+#[test]
+fn minc_launch_tuning_roundtrip_and_priority() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = LmbConfig::default();
+    let switches = [
+        ("minc_rr_model", "d", "LARP_DLSS_RR_PRESET", "d"),
+        ("minc_mip_curve", "nyquist", "LARP_TEXTURE_BIAS", "nyquist"),
+        ("minc_guide_layers", "glass", "LARP_RR_SURFACE_GUIDES", "glass"),
+        ("minc_compact_glass", "on", "LARP_RR_COMPACT_GLASS", "1"),
+        ("minc_drive_trace", "on", "LARP_DRIVE_TRACE", "1"),
+        ("minc_pad_backend", "xinput", "LARP_PAD_BACKEND", "xinput"),
+        ("minc_pad_trace", "on", "LARP_PAD_TRACE", "1"),
+        ("minc_menu_native_fps", "off", "LARP_MENU_NATIVE_FPS", "0"),
+        ("minc_submit_reuse", "on", "LARP_SUBMIT_REUSE", "1"),
+        ("minc_rt_slab_reuse", "on", "LARP_RT_SLAB_REUSE", "1"),
+        ("minc_rt_local_memo", "on", "LARP_RT_LOCAL_MEMO", "1"),
+        ("minc_trim_backoff", "on", "LARP_TRIM_BACKOFF", "1"),
+        ("minc_scratch_pool", "on", "LARP_RR_SCRATCH_POOL", "1"),
+        ("minc_idle_mips", "45", "LARP_KEPT_MIP_TTL_S", "45"),
+        ("minc_defer_trim", "on", "LARP_DEFER_SCALE_TRIM", "1"),
+    ];
+    let initial = v07_env(dir.path(), &cfg, &Host::default())?.0;
+    for (key, value, variable, _) in switches {
+        assert!(!initial.contains_key(variable));
+        cfg.edit_document(|doc| doc.set("graphics", key, value));
+    }
+    let mut saved = LmbConfig::parse(&cfg.serialize())?;
+    let vars = v07_env(dir.path(), &saved, &Host::default())?.0;
+    for (_, _, variable, wanted) in switches {
+        assert_eq!(vars.get(variable).map(String::as_str), Some(wanted), "{variable}");
+    }
+    saved.overrides.insert("LARP_RR_SCRATCH_POOL".into(), "0".into());
+    saved.overrides.insert("LARP_MENU_NATIVE_FPS".into(), "1".into());
+    assert_eq!(v07_env(dir.path(), &saved, &Host::default())?.0["LARP_MENU_NATIVE_FPS"], "1");
+    assert_eq!(v07_env(dir.path(), &saved, &Host::default())?.0["LARP_RR_SCRATCH_POOL"], "0");
     Ok(())
 }
 

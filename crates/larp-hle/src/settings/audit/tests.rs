@@ -86,10 +86,12 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn the_rendered_audit_matches_the_golden_the_verifier_reads_byte_for_byte() {
     let rendered = render(&custom_90fps());
-    if rendered != GOLDEN {
+    // Git may check out the JSON fixture with Windows line endings.
+    let golden = GOLDEN.replace("\r\n", "\n");
+    if rendered != golden {
         println!("{rendered}");
     }
-    assert_eq!(rendered, GOLDEN);
+    assert_eq!(rendered, golden);
     assert!(rendered.len() <= MAX_BYTES);
 }
 

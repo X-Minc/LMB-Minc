@@ -6,6 +6,7 @@
 pub mod inventory;
 pub mod pe;
 pub mod router;
+mod transaction;
 pub mod vise;
 
 use crate::{clean, inside, no_link};
@@ -236,6 +237,8 @@ pub struct ImportSummary {
     pub warnings: Vec<String>,
     pub vise_installed_version: Option<String>,
     pub needs_vise_hint: bool,
+    #[serde(default)]
+    pub backup: Option<PathBuf>,
 }
 
 /// Validate a single file or directory name for safe cross-platform & Windows filesystem placement.

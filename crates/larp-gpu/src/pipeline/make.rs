@@ -30,7 +30,7 @@
 //! made makes it itself, and a dispatch dropped meanwhile loses what later
 //! passes and frames read ([`Pending::lasting`]).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1464,6 +1464,7 @@ fn queue(p: &Arc<Pending>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PrewarmTier {
     Full,
+    Smart,
     Essential,
     Fast,
     Off,
@@ -1515,13 +1516,14 @@ fn prewarm_tier() -> PrewarmTier {
     static TIER: OnceLock<PrewarmTier> = OnceLock::new();
     *TIER.get_or_init(|| {
         let tier = parse_prewarm_tier(std::env::var("LARP_PREWARM_TIER").ok().as_deref());
-        tracing::info!(?tier, "pipelines: prewarm tier (LARP_PREWARM_TIER=full|essential|fast|off)");
+        tracing::info!(?tier, "pipelines: prewarm tier (LARP_PREWARM_TIER=full|smart|essential|fast|off)");
         tier
     })
 }
 
 fn parse_prewarm_tier(value: Option<&str>) -> PrewarmTier {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("smart" | "unique") => PrewarmTier::Smart,
         Some("essential") => PrewarmTier::Essential,
         Some("fast") => PrewarmTier::Fast,
         Some("off" | "none" | "0") => PrewarmTier::Off,
@@ -1529,9 +1531,42 @@ fn parse_prewarm_tier(value: Option<&str>) -> PrewarmTier {
     }
 }
 
+type SmartShaderCoverageKey = (ShaderKey, &'static str, bool);
+
+fn smart_covered_shaders() -> &'static Mutex<HashSet<SmartShaderCoverageKey>> {
+    static COVERED: OnceLock<Mutex<HashSet<SmartShaderCoverageKey>>> = OnceLock::new();
+    COVERED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Dynamic "1 PSO per unique shader" warmup (`LARP_PREWARM_TIER=smart|unique`):
+/// queues every essential/shadow/drawn/quad pipeline upfront plus the first
+/// representative graphics pipeline introducing any not-yet-covered shader
+/// stage, deferring duplicate render-state permutations to background drain.
+fn smart(
+    p: &Pending,
+    drawn: &std::collections::HashSet<String>,
+    covered: &mut HashSet<SmartShaderCoverageKey>,
+) -> bool {
+    let quad_pixel = p.base.is_some();
+    let must_upfront = essential(p, drawn) || p.shaders.iter().any(|s| s.shadow);
+    let mut introduces_new = false;
+    for s in &p.shaders {
+        let key = (ShaderKey::parse(&s.hash), s.stage, quad_pixel && s.stage == "pixel");
+        if covered.insert(key) {
+            introduces_new = true;
+        }
+    }
+    must_upfront || introduces_new
+}
+
 fn prewarms(p: &Pending) -> bool {
     match prewarm_tier() {
         PrewarmTier::Full => true,
+        PrewarmTier::Smart => {
+            let drawn = drawn_or_quad();
+            let mut covered = smart_covered_shaders().lock().unwrap_or_else(|e| e.into_inner());
+            smart(p, drawn, &mut covered)
+        }
         PrewarmTier::Off => false,
         PrewarmTier::Essential => essential(p, drawn_or_quad()),
         PrewarmTier::Fast => {
@@ -2355,7 +2390,11 @@ impl CompileQueue {
             if worker < workers && let Some((p, requested)) = queue.pop_job(worker, workers, demand_only) {
                 return (p, if requested { Lane::Requested } else { Lane::Queued });
             }
-            let has_deferred = !queue.deferred.is_empty() && worker < DRAIN_WORKERS;
+            // Keep one background compiler in Smart mode. A foreground
+            // request or a low headroom sample still suspends the drain.
+            let has_deferred = !queue.deferred.is_empty()
+                && worker < DRAIN_WORKERS
+                && (worker == 0 || prewarm_tier() != PrewarmTier::Smart);
             if has_deferred && drains_deferred(worker, workers, play_cap, waiting(), bulk, demand_only) {
                 drop(queue);
                 let room = Headroom::sample();
@@ -4456,6 +4495,61 @@ mod tests {
         assert_eq!(current, Some(true));
         follow_priority(&mut current, true, |_| unreachable!("an applied priority is not set again"));
         assert_eq!(asked, vec![true, true]);
+    }
+
+    #[test]
+    fn smart_tier_parses_and_warms_one_pso_per_unique_shader_plus_essential_and_shadow() {
+        assert_eq!(parse_prewarm_tier(Some("smart")), PrewarmTier::Smart);
+        assert_eq!(parse_prewarm_tier(Some(" UNIQUE ")), PrewarmTier::Smart);
+        assert_eq!(parse_prewarm_tier(Some("full")), PrewarmTier::Full);
+        assert_eq!(parse_prewarm_tier(Some("essential")), PrewarmTier::Essential);
+        assert_eq!(parse_prewarm_tier(Some("fast")), PrewarmTier::Fast);
+        assert_eq!(parse_prewarm_tier(Some("off")), PrewarmTier::Off);
+        assert!(drains_left_out(PrewarmTier::Smart, || true));
+
+        let mut covered = HashSet::new();
+        let vs_a = shader("vertex", "000000000000000a");
+        let ps_b = shader("pixel", "000000000000000b");
+        let ps_c = shader("pixel", "000000000000000c");
+
+        let mut p1 = Pending::new(vec![vs_a.clone(), ps_b.clone()], None);
+        p1.key = "pso-state-1".to_owned();
+        let mut p2_same_shaders = Pending::new(vec![vs_a.clone(), ps_b.clone()], None);
+        p2_same_shaders.key = "pso-state-2".to_owned();
+        let mut p3_new_pixel = Pending::new(vec![vs_a.clone(), ps_c.clone()], None);
+        p3_new_pixel.key = "pso-state-3".to_owned();
+        let mut p4_drawn_dup = Pending::new(vec![vs_a.clone(), ps_b.clone()], None);
+        p4_drawn_dup.key = "pso-drawn-dup".to_owned();
+
+        let compute = Pending::new(vec![shader("compute", "00000000000000c1")], None);
+        let compute_dup = Pending::new(vec![shader("compute", "00000000000000c1")], None);
+
+        let mut cull_shader = shader("mesh", "00000000000000d1");
+        Arc::get_mut(&mut cull_shader).unwrap().cull = true;
+        let cull1 = Pending::new(vec![cull_shader.clone()], None);
+        let cull2 = Pending::new(vec![cull_shader], None);
+
+        let mut shadow_shader = shader("vertex", "00000000000000e1");
+        Arc::get_mut(&mut shadow_shader).unwrap().shadow = true;
+        let shadow1 = Pending::new(vec![shadow_shader.clone()], None);
+        let shadow2 = Pending::new(vec![shadow_shader], None);
+
+        let drawn = HashSet::from(["pso-drawn-dup".to_owned()]);
+
+        // (a) First PSO for shaders (vs_a, ps_b) is queued upfront.
+        assert!(smart(&p1, &drawn, &mut covered));
+        // (b) Second PSO with the exact same shaders (different render state) is deferred.
+        assert!(!smart(&p2_same_shaders, &drawn, &mut covered));
+        // New pixel shader ps_c paired with already-covered vs_a still warms upfront.
+        assert!(smart(&p3_new_pixel, &drawn, &mut covered));
+        // (c) Drawn, compute, cull, and shadow pipelines always warm upfront even if shaders were seen.
+        assert!(smart(&p4_drawn_dup, &drawn, &mut covered));
+        assert!(smart(&compute, &drawn, &mut covered));
+        assert!(smart(&compute_dup, &drawn, &mut covered));
+        assert!(smart(&cull1, &drawn, &mut covered));
+        assert!(smart(&cull2, &drawn, &mut covered));
+        assert!(smart(&shadow1, &drawn, &mut covered));
+        assert!(smart(&shadow2, &drawn, &mut covered));
     }
 
     #[test]

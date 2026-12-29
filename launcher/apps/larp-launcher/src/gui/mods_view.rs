@@ -85,6 +85,7 @@ impl AppState {
     }
 
     pub(crate) fn paint_mods(&mut self, p: &mut Painter, x: f32, y: f32) {
+        if self.mod_review.is_some() { return self.paint_review(p,x,y); }
         self.paint_vise_card(p, x, y);
         self.paint_mods_action_bar(p, x, y);
         self.paint_mods_filters(p, x, y);
@@ -277,28 +278,17 @@ impl AppState {
     }
 
     fn paint_mods_action_bar(&mut self, p: &mut Painter, x: f32, y: f32) {
-        let top = y + 250.;
-        self.button(
-            p,
-            MOD_ADD,
-            Rect::new(x + LIST_X, top, 152., 38.),
-            "+ Add Mod…",
-            true,
-        );
-        self.button(
-            p,
-            MOD_OPEN_ROOT,
-            Rect::new(x + LIST_X + 162., top, 198., 38.),
-            "Open Mods Folder",
-            false,
-        );
-        let hint = fit(
-            p,
-            "Drop ZIP, scripts, plugins, or DLLs anywhere",
-            390.,
-            16.5,
-        );
-        label(p, &hint, x + LIST_X + 374., top + 25., 16.5, SUB);
+        let mut left = x + LIST_X;
+        for (id, text, width) in [
+            (MOD_ADD, "Add files", 130.),
+            (MOD_FOLDER, "Add folder", 134.),
+            (MOD_OPEN_ROOT, "Open Mods Folder", 176.),
+            (MOD_ENABLE, "Enable filtered", 146.),
+            (MOD_DISABLE, "Disable filtered", 146.),
+        ] {
+            self.button(p, id, Rect::new(left, y + 250., width, 38.), text, id == MOD_ADD);
+            left += width + 8.;
+        }
     }
 
     fn paint_mods_filters(&mut self, p: &mut Painter, x: f32, y: f32) {
@@ -320,6 +310,7 @@ impl AppState {
 
     fn paint_mods_list(&mut self, p: &mut Painter, x: f32, y: f32) {
         let visible = self.filtered_mod_indices();
+        let loaders = mod_review::Loaders::detect(&self.mod_inv);
         let view = MODS_LIST_BOTTOM - MODS_LIST_TOP;
         let total = visible.len() as f32 * MODS_ROW_STRIDE;
         self.scroll_max = (total - view).max(0.);
@@ -348,7 +339,7 @@ impl AppState {
             let empty_r = Rect::new(x + LIST_X, y + MODS_LIST_TOP + 6., LIST_W, 92.);
             boxy(p, empty_r, PANEL.with_alpha(200));
             let msg = if self.mod_inv.mods.is_empty() {
-                "No mods installed yet. Click + Add Mod… or drop files anywhere on this window."
+                "No mods installed yet. Add files or a folder, or drop them here to preview."
             } else {
                 "No mods match this filter."
             };
@@ -362,9 +353,9 @@ impl AppState {
             );
         } else {
             let mut top = y + MODS_LIST_TOP - sc;
-            for &mod_idx in visible.iter().take(200) {
+            for &mod_idx in &visible {
                 if top + MODS_ROW_H >= y + MODS_LIST_TOP && top <= y + MODS_LIST_BOTTOM {
-                    self.paint_mod_row(p, x, top, mod_idx);
+                    self.paint_mod_row(p, x, top, mod_idx, &loaders);
                 }
                 top += MODS_ROW_STRIDE;
             }
@@ -383,7 +374,7 @@ impl AppState {
         }
     }
 
-    fn paint_mod_row(&mut self, p: &mut Painter, x: f32, top: f32, mod_idx: usize) {
+    fn paint_mod_row(&mut self, p: &mut Painter, x: f32, top: f32, mod_idx: usize, loaders: &mod_review::Loaders) {
         let Some(entry) = self.mod_inv.mods.get(mod_idx).cloned() else {
             return;
         };
@@ -430,16 +421,22 @@ impl AppState {
             pill_c.alpha(alpha.max(0.7)),
         );
 
-        let badge = if entry.dual_copy {
-            " · Dual Copy"
+        let (status, color) = if entry.dual_copy {
+            ("Dual copy", AMBER)
         } else if entry.shadowed_by.is_some() {
-            " · Shadowed"
+            ("Shadowed", AMBER)
+        } else if !entry.enabled {
+            ("Disabled", SUB)
+        } else if let Some(message) = loaders.missing(entry.kind) {
+            (message, AMBER)
         } else {
-            ""
+            ("Enabled", CYAN)
         };
-        let sub_line = format!("{}{} · {}", entry.display_dir, badge, entry.description);
-        let sub_fit = fit(p, &sub_line, 474., 16.5);
-        label(p, &sub_fit, r.x + 16., r.y + 52., 16.5, SUB.alpha(alpha));
+        let status = fit(p, status, 179., 16.5);
+        label(p, &status, r.x + 16., r.y + 52., 16.5, color);
+        let at = 34. + p.measure(&status, ty(16.5), false);
+        let sub = fit(p, &entry.display_dir, 490. - at, 16.5);
+        label(p, &sub, r.x + at, r.y + 52., 16.5, SUB.alpha(alpha));
 
         // Strictly disjoint row-select hit on the left 500px
         let select_hit = Rect::new(r.x, r.y, 502., r.h);
@@ -639,7 +636,7 @@ impl AppState {
             } else {
                 label(p, "Mod Inspector", ir.x + 18., ir.y + 32., 18., WHITE);
                 p.wrap(
-                    "Select a mod to inspect its folder, size, loader, and tips. Drop any ZIP, script, plugin, or DLL to install automatically.",
+                    "Select a mod to inspect it. Batch actions skip VISE components, proxies and duplicate copies.",
                     ir.x + 18.,
                     ir.y + 64.,
                     SIDE_W - 36.,

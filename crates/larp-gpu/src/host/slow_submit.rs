@@ -95,7 +95,7 @@ fn settings() -> &'static Settings {
     static SETTINGS: OnceLock<Settings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
         let raw = std::env::var("LARP_SLOW_SUBMIT_MS").ok();
-        Settings::from_env(raw.as_deref(), crate::perf_flags::submit_phase_clocks_enabled())
+        Settings::from_env(raw.as_deref(), crate::perf_flags::submit_phase_clocks_enabled() || crate::driving::enabled())
     })
 }
 

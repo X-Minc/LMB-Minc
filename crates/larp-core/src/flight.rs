@@ -799,7 +799,7 @@ pub fn add_bink_us(us: u64) {
 /// Finalizes the frame at `present_end`, updates lightweight hitch counters,
 /// pushes into the lock-free 64-frame ring buffer, and triggers an async dump
 /// when `LARP_FLIGHT_RECORDER` is enabled and either threshold trips.
-pub fn on_present_end(now: u64, draws: u64, pso_wait_us: u64, rt_compact_count: u32, fg_state: u32) {
+pub fn on_present_end(now: u64, draws: u64, pso_wait_us: u64, rt_compact_count: u32, fg_state: u32) -> FlightFrame {
     let freq = qpc_freq();
     let present_id = ACTIVE.present_id.fetch_add(1, Ordering::Relaxed) + 1;
     let prev_present_end = ACTIVE.prev_present_end.swap(now, Ordering::AcqRel);
@@ -860,6 +860,7 @@ pub fn on_present_end(now: u64, draws: u64, pso_wait_us: u64, rt_compact_count: 
         RING.push(&frame);
         maybe_dispatch_dump(&RING, &frame, freq);
     }
+    frame
 }
 
 /// Lightweight always-on hitch counters for driving telemetry:

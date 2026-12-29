@@ -75,6 +75,8 @@ mod gbuffer;
 pub mod rrdecode;
 pub mod rrhit;
 pub mod rrraw;
+mod rrperf;
+mod driving;
 mod rr_sun;
 pub mod hot_swap;
 pub mod qa_remote;
