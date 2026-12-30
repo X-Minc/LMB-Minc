@@ -94,6 +94,11 @@ fn place_after(rows: &mut Vec<Row>, key: &str, neighbour: &str) {
 
 fn about(key: &str) -> &'static str {
     match key {
+        "prewarm_tier" => "Full prepares all pipelines unless low memory mode selects Essential. Essential warms core pipelines. Fast uses play history and falls back to Essential when history is unavailable. Off compiles on demand.",
+        "rr_mode" => "With RR active this selects the whole scene's input size. Default follows upscaling quality.",
+        "upscaler_mode" => "Sets the internal resolution. An explicit RR quality takes priority while RR is active.",
+        "sharpen_mode" => "CAS adjusts local contrast. NIS uses NVIDIA sharpening. Both require sharpening strength above zero on DLSS.",
+        "sharpening" => "Start at zero. Increase gradually for soft edges. Strong sharpening can accentuate flicker and noise.",
         "minc_pad_backend" => "Auto uses SDL first. With BetterJoy select Prefer XInput to use the virtual Xbox controller and fall back to SDL when it disconnects. Only SDL waits for SDL devices. If SDL fails to start, system input remains available.",
         "minc_menu_native_fps" => "When frame generation pauses, raise the manual menu cap up to the previous output target or display refresh. Gameplay keeps its original cap.",
         "language" => "Display language for the menu, performance overlay and advisor. Takes effect immediately.",

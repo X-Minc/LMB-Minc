@@ -2167,5 +2167,20 @@
   "Use the VISE installer on the Mods tab instead of dropping a loose xinput1_4.dll ('{file_name}')": "请在模组页安装 VISE，无法单独导入此文件（{0}）",
   "Use the VISE installer on the Mods tab instead of dropping a loose xinput1_4.dll ('{file_name}' inside '{pack_label}')": "请在模组页安装 VISE，无法单独导入此文件（{1} 中的 {0}）",
   "Blocked loose winmm.dll proxy (conflicts with built-in frame generation and Skodar) ('{file_name}')": "已拦截与内置帧生成及 Skodar 冲突的代理文件（{0}）",
-  "Blocked loose winmm.dll proxy (conflicts with built-in frame generation and Skodar) ('{file_name}' inside '{pack_label}')": "已拦截与内置帧生成及 Skodar 冲突的代理文件（{1} 中的 {0}）"
+  "Blocked loose winmm.dll proxy (conflicts with built-in frame generation and Skodar) ('{file_name}' inside '{pack_label}')": "已拦截与内置帧生成及 Skodar 冲突的代理文件（{1} 中的 {0}）",
+  "Full prepares all pipelines unless low memory mode selects Essential. Essential warms core pipelines. Fast uses play history and falls back to Essential when history is unavailable. Off compiles on demand.": "完整 · 预热全部管线。\n精简 · 只预热核心管线。\n快速 · 根据游玩记录预热。\n关 · 按需编译。\n低内存模式下，“完整”改用“精简”。\n记录不足时，“快速”改用“精简”。",
+  "With RR active this selects the whole scene's input size. Default follows upscaling quality.": "开启光线重建后，此项决定整个场景的内部渲染分辨率。选“默认”时跟随超分辨率画质。",
+  "Sets the internal resolution. An explicit RR quality takes priority while RR is active.": "设置内部渲染分辨率。开启光线重建并单独指定画质时，优先使用光线重建的档位。",
+  "CAS adjusts local contrast. NIS uses NVIDIA sharpening. Both require sharpening strength above zero on DLSS.": "CAS 增强局部对比度。\nNIS 使用 NVIDIA 锐化算法。\n使用 DLSS 时，锐化强度须大于 0。",
+  "Start at zero. Increase gradually for soft edges. Strong sharpening can accentuate flicker and noise.": "建议从 0 开始，边缘模糊时逐步调高。\n过度锐化可能加重画面闪烁和噪点。",
+  "Native · 100% per side. Preserves fine detail with the highest rendering cost.": "原生 · 宽高均为输出尺寸的 100%，细节保留最多，渲染负担最高。",
+  "Ultra quality · 77% per side. Favors fine detail over speed.": "极致画质 · 宽高约为输出尺寸的 77%，优先保留细节。",
+  "Quality · 67% per side. Improves fine lines and distant detail over Balanced.": "画质 · 宽高约为输出尺寸的 67%，比“均衡”更能保留细线和远处细节。",
+  "Balanced · 58% per side. Reduces GPU work. Fine details may shimmer in motion.": "均衡 · 宽高约为输出尺寸的 58%，可减轻显卡负担。移动时细节可能闪烁。",
+  "Performance · 50% per side. Useful when GPU limited. Distant detail is softer.": "性能 · 宽高均为输出尺寸的 50%，适合显卡负载较高的场景，远处细节会变柔和。",
+  "Ultra performance · 33% per side. Lowest input resolution with a visible loss of fine detail.": "极致性能 · 宽高约为输出尺寸的 33%，内部渲染分辨率最低，精细纹理损失较明显。",
+  "Ray Reconstruction is inactive. Its quality setting does not affect the current input size.": "光线重建未启用，当前渲染尺寸不受此档位影响。",
+  "Upscaling is off. The selected quality has no effect.": "超分辨率已关闭，当前画质档位不生效。",
+  "Estimated input   {} × {}": "预计内部渲染尺寸  {0} × {1}",
+  "RR scale active   {} × {}": "光线重建优先 · 预计输入  {0} × {1}"
 }

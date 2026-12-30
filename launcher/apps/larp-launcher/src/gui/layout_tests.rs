@@ -276,6 +276,67 @@ fn launcher_resolution_matrix() -> Result<()> {
                     a.preset_notice = None;
                 }
             }
+            // Exercise each description at its actual width and leave the
+            // existing home, list and toast fixtures untouched.
+            let saved = a.cfg.clone();
+            a.cfg.display.resolution = "1920x1080".into();
+            a.cfg.graphics.upscaler = "dlss".into();
+            a.cfg.graphics.upscaler_mode = "quality".into();
+            ROWS[key("ray_reconstruction")].set(&mut a.cfg, "on");
+            for name in [
+                "prewarm_tier",
+                "upscaler_mode",
+                "rr_mode",
+                "sharpening",
+                "sharpen_mode",
+            ] {
+                a.cfg.graphics.rr_mode = if name == "rr_mode" {
+                    "balanced"
+                } else {
+                    "default"
+                }
+                .into();
+                a.recheck();
+                // Allow the same preview on hosts with no physical RTX card.
+                a.pipeline.upscaler.effective = "dlss".into();
+                a.pipeline.ray_reconstruction.effective = "on".into();
+                a.goto(if name == "prewarm_tier" {
+                    Page::PreLaunch
+                } else {
+                    Page::Graphics
+                });
+                a.until = 0.;
+                a.focus = row_id(name);
+                a.reveal = true;
+                a.paint(OutputSpec::new(w, h, 1))?;
+                a.soft_publish();
+                frames += 1;
+                ensure!(
+                    a.detail_row == row_id(name) && a.detail_view.is_some(),
+                    "{language}: {name}"
+                );
+                if let Err(e) = check_layout(&a, w, h) {
+                    errors.push(format!("{language} {name} {w}x{h} {e}"));
+                }
+                if (w, h) == (1280, 800)
+                    && let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS")
+                {
+                    let img = a.software();
+                    image::RgbaImage::from_raw(img.width, img.height, img.rgba)
+                        .context("Description preview")?
+                        .save(PathBuf::from(out).join(format!(
+                            "{}-{name}.png",
+                            if language == "en" { "en" } else { "cn" }
+                        )))?;
+                }
+                ensure!(
+                    a.detail_limit == 0.,
+                    "{language} {w}x{h} {name} unexpectedly needs scrolling by {}",
+                    a.detail_limit
+                );
+            }
+            a.cfg = saved;
+            a.recheck();
         }
     }
     println!(
@@ -331,5 +392,66 @@ fn long_chinese_detail_scrolls_independently_of_the_settings_list() -> Result<()
     a.goto(Page::Controls);
     assert_eq!(a.detail_limit, 0.);
     assert!(a.detail_view.is_none());
+    Ok(())
+}
+
+#[test]
+fn chinese_descriptions_follow_effective_quality_and_search() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = app(dir.path())?;
+    a.set_row(key("language"), "zh-CN")?;
+    a.goto(Page::Graphics);
+    for (name, query) in [
+        ("prewarm_tier", "游玩记录"),
+        ("rr_mode", "整个场景"),
+        ("upscaler_mode", "单独指定"),
+        ("sharpening", "噪点"),
+        ("sharpen_mode", "局部对比度"),
+    ] {
+        let about = ROWS[key(name)].about;
+        ensure!(
+            !about.is_empty() && crate::zh::translate(about).contains(query),
+            "{name}"
+        );
+        a.settings_search = query.into();
+        ensure!(
+            a.items().contains(&Item::Row(key(name))),
+            "Chinese description search: {name}"
+        );
+    }
+    assert!(!ROWS[key("prewarm_tier")].about.contains("Smart"));
+    a.settings_search.clear();
+    a.cfg.display.resolution = "1920x1080".into();
+    a.cfg.graphics.upscaler_mode = "quality".into();
+    a.cfg.graphics.rr_mode = "default".into();
+    a.pipeline.upscaler.effective = "dlss".into();
+    a.pipeline.ray_reconstruction.effective = "on".into();
+    for mode in ["default", "balanced"] {
+        a.cfg.graphics.rr_mode = mode.into();
+        for name in ["upscaler_mode", "rr_mode"] {
+            let (note, size) = a.scale_help(name);
+            let size = size.context("DLSS estimated input")?;
+            let cn = crate::zh::translate(&size);
+            if mode == "default" {
+                assert!(crate::zh::translate(note).contains("67%"));
+                assert_eq!(cn, "预计内部渲染尺寸  1280 × 720");
+            } else {
+                assert!(crate::zh::translate(note).contains("58%"));
+                assert_eq!(cn, "光线重建优先 · 预计输入  1120 × 624");
+            }
+        }
+    }
+    a.pipeline.ray_reconstruction.effective = "off".into();
+    let (note, size) = a.scale_help("rr_mode");
+    assert!(crate::zh::translate(note).contains("未启用") && size.is_none());
+    assert!(
+        a.scale_help("upscaler_mode")
+            .1
+            .unwrap()
+            .contains("1280 × 720")
+    );
+    a.pipeline.upscaler.effective = "off".into();
+    let (note, size) = a.scale_help("upscaler_mode");
+    assert!(crate::zh::translate(note).contains("已关闭") && size.is_none());
     Ok(())
 }

@@ -1355,8 +1355,16 @@ impl AppState {
         };
         let mut blocks = Vec::new();
         if let Some(row) = row {
-            for (s, color) in [(row.about, WHITE), (row.help, SUB)] {
-                if !s.is_empty() { blocks.push((s.to_owned(), color)); }
+            let (quality, input) = self.scale_help(row.key);
+            for (s, color) in [
+                (row.about, WHITE),
+                (quality, CYAN),
+                (input.as_deref().unwrap_or_default(), WHITE),
+                (row.help, SUB),
+            ] {
+                if !s.is_empty() {
+                    blocks.push((s.to_owned(), color));
+                }
             }
             if row.key == "minc_pad_backend" {
                 if !self.launcher_pad.is_empty() { blocks.push((self.launcher_pad.clone(), CYAN)); }
@@ -1381,14 +1389,17 @@ impl AppState {
         }
         let foot = if graphics { 65. } else { 12. };
         let available = LIST_BOTTOM - LIST_TOP - 22. - reserve;
-        let h = (50. + height + foot).max(240.).min(available);
+        // Clamp the body before adding the header and footer. Subtracting them
+        // again can leave a fractional scroll range on a perfectly fitting card.
+        let body = height.max(240. - 50. - foot).min(available - 50. - foot);
+        let h = 50. + body + foot;
         let r = Rect::new(x + SIDE_X, y + LIST_TOP + 22., SIDE_W, h);
         boxy(p, r, PANEL.with_alpha(235));
         if let Some(row) = row {
             let t = fit(p, row.title, SIDE_W - 40., 19.);
             label(p, &t, r.x + 20., r.y + 36., 19., WHITE);
         }
-        let view = Rect::new(r.x + 18., r.y + 50., SIDE_W - 32., h - 50. - foot);
+        let view = Rect::new(r.x + 18., r.y + 50., SIDE_W - 32., body);
         self.detail_view = Some(p.px(view));
         if self.detail_row != focus {
             self.detail_row = focus;

@@ -45,6 +45,7 @@ mod paint;
 mod pictures;
 use pictures::*;
 mod rows;
+mod scale;
 pub mod smoke;
 #[cfg(test)]
 mod tests;
@@ -1523,6 +1524,7 @@ impl AppState {
             return vec![];
         };
         let query = self.settings_search.trim();
+        let folded_query = query.to_ascii_lowercase();
         let matches = if query.is_empty() {
             Vec::new()
         } else {
@@ -1544,6 +1546,9 @@ impl AppState {
                         && self.visible(*i)
                         && (query.is_empty()
                             || crate::zh::translate(row.title).contains(query)
+                            || (!row.about.is_empty()
+                                && (row.about.to_ascii_lowercase().contains(&folded_query)
+                                    || crate::zh::translate(row.about).contains(query)))
                             || matches.iter().any(|hit| match (*hit, row.source) {
                                 (SearchHit::Setting(a), SearchHit::Setting(b)) => a.id == b.id,
                                 (SearchHit::RawBlock(a), SearchHit::RawBlock(b)) => a.key == b.key,
