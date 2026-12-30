@@ -504,6 +504,10 @@ pub struct AppState {
     mode: InputMode,
     scroll: f32,
     scroll_max: f32,
+    detail_scroll: f32,
+    detail_limit: f32,
+    detail_view: Option<Rect>,
+    detail_row: u32,
     raw_tweaks: bool,
     reveal: bool,
     typing: Option<(usize, String)>,
@@ -741,6 +745,10 @@ impl AppState {
             mode: InputMode::Pointer,
             scroll: 0.,
             scroll_max: 0.,
+            detail_scroll: 0.,
+            detail_limit: 0.,
+            detail_view: None,
+            detail_row: 0,
             raw_tweaks: false,
             reveal: false,
             typing: None,
@@ -1731,6 +1739,9 @@ impl AppState {
             .unwrap_or(BACK)
     }
     fn goto(&mut self, page: Page) {
+        self.detail_view = None;
+        self.detail_limit = 0.;
+        self.detail_scroll = 0.;
         if let Err(e) = self.commit_edits(false) {
             self.log(&format!("Could not keep typed value: {e:#}"));
         }
@@ -3795,6 +3806,12 @@ impl AppState {
         Ok(())
     }
     pub(crate) fn wheel(&mut self, notches: f32) {
+        if self.page.list() && self.detail_limit > 0.
+            && self.pointer.zip(self.detail_view).is_some_and(|((x, y), rect)| rect.contains(x, y))
+        {
+            self.detail_scroll = (self.detail_scroll - notches * 60.).clamp(0., self.detail_limit);
+            return;
+        }
         if self.page.list() || matches!(self.page, Page::Mods | Page::Achievements) {
             self.scroll = (self.scroll - notches * 132.).clamp(0., self.scroll_max);
         } else if self.page == Page::Snapshots {
@@ -4081,6 +4098,11 @@ impl AppState {
                 }
                 _ => 0,
             },
+            Input::Key(k @ (33 | 34)) if self.page.list() && self.detail_limit > 0. => {
+                let step = if k == 33 { -80. } else { 80. };
+                self.detail_scroll = (self.detail_scroll + step).clamp(0., self.detail_limit);
+                return Ok(Action::None);
+            }
             Input::Key(k) => k,
         };
         if self.page == Page::Pictures && self.pictures.pending.is_some() {

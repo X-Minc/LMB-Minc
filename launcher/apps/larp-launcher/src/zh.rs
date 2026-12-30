@@ -108,6 +108,8 @@ mod tests {
     fn translated_messages_preserve_fields() {
         assert_eq!(translate("Home"), "首页");
         assert_eq!(translate("Performance diagnostics  2/4"), "性能诊断  2/4");
+        assert_eq!(translate("Performance diagnostics  2/5"), "性能诊断  2/5");
+        assert_eq!(translate("Suggested preset: Series S"), "推荐预设为 Series S");
         assert_eq!(
             translate("Installed 1.2 · Channel: Stable"),
             "已安装 1.2 · 渠道：稳定版"

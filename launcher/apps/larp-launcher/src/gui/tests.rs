@@ -1,5 +1,7 @@
 #[path = "combinatorial_tests.rs"]
 mod combinatorial_tests;
+#[path = "layout_tests.rs"]
+mod layout_tests;
 
 use super::*;
 use smoke::{click, fixture, frame};

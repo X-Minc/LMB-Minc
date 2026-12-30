@@ -296,7 +296,7 @@ impl TextSystem {
         best
     }
 
-    fn kern(&self, weight: Weight, px: f32, a: char, b: char) -> f32 {
+    pub(crate) fn kern(&self, weight: Weight, px: f32, a: char, b: char) -> f32 {
         self.font(weight).horizontal_kern(a, b, px).unwrap_or(0.0)
     }
 

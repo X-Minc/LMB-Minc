@@ -28,7 +28,6 @@ pub(super) const LIST_W: f32 = 764.;
 const ROW_H: f32 = 60.;
 const ROW_STRIDE: f32 = 66.;
 const HEAD_H: f32 = 44.;
-const GUARD_H: f32 = 103.;
 const OPTION_H: f32 = 38.;
 pub(super) const SIDE_X: f32 = 844.;
 pub(super) const SIDE_W: f32 = 388.;
@@ -46,13 +45,25 @@ pub(super) fn label(p: &mut Painter, s: &str, x: f32, y: f32, size: f32, c: Rgba
     p.text(s, x, y, ty(size), c, false);
 }
 pub(super) fn fit(p: &mut Painter, s: &str, w: f32, size: f32) -> String {
-    let mut t = (p.translate)(s).chars().take(150).collect::<String>();
-    if p.measure(&t, ty(size), false) > w {
-        while p.measure(&t, ty(size), false) > w - 22. && !t.is_empty() {
-            t.pop();
-        }
-        t.push('…')
+    let translated = (p.translate)(s);
+    let token = ty(size);
+    if p.measure(&translated, token, false) <= w {
+        return translated.into_owned();
     }
+    let ellipsis = p.measure("…", token, false);
+    if w < ellipsis {
+        return String::new();
+    }
+    let mut t = String::new();
+    for ch in translated.chars() {
+        t.push(ch);
+        if p.measure(&t, token, false) + ellipsis > w {
+            t.pop();
+            break;
+        }
+    }
+    t.truncate(t.trim_end().len());
+    t.push('…');
     t
 }
 pub(super) fn boxy(p: &mut Painter, r: Rect, c: Rgba) {
@@ -388,11 +399,7 @@ impl AppState {
         if let Some(error) = self.save_error.clone()
             && !self.external
         {
-            let top = if matches!(self.page, Page::Setup(_)) {
-                24.
-            } else {
-                81.
-            };
+            let top = if matches!(self.page, Page::Setup(_)) { 24. } else { 64. };
             let error = fit(&mut p, &error, 1186., 17.);
             p.rect(Rect::new(x + 35., y + top, 1210., 30.), ALERT, 6.);
             p.text_center(&error, x + 640., y + top + 21., ty(17.), PINK);
@@ -401,8 +408,14 @@ impl AppState {
             self.until = 0.;
         }
         if self.until > 0. || self.task.is_some() {
-            let off = self.spring(901, 45., 0., SPRING_TOAST);
-            let r = Rect::new(x + 350., y + 732. + off, 580., 54.);
+            // Lists and diagnostic samples already occupy the canvas down to y=760.
+            let footer = self.page.list() || self.page == Page::Diagnostics;
+            let r = if footer {
+                Rect::new(x + 350., y + 762., 580., 36.)
+            } else {
+                let off = self.spring(901, 45., 0., SPRING_TOAST);
+                Rect::new(x + 350., y + 732. + off, 580., 54.)
+            };
             boxy(&mut p, r, Rgba::hex(0x193846));
             let mut bar_frac: Option<Option<f32>> = None;
             let msg = if let Some(t) = &self.task {
@@ -427,15 +440,11 @@ impl AppState {
                 self.message.clone()
             };
             let undo = self.undo.is_some() && self.task.is_none();
-            let text_y = if bar_frac.is_some() {
-                r.y + 27.
-            } else {
-                r.y + 33.
-            };
+            let text_y = r.y + r.h * 0.5 + if bar_frac.is_some() { 1. } else { 6. };
             let t = fit(&mut p, &msg, if undo { 435. } else { 540. }, 16.);
             label(&mut p, &t, r.x + 17., text_y, 16., WHITE);
             if let Some(frac) = bar_frac {
-                let bar = Rect::new(r.x + 17., r.bottom() - 12., r.w - 34., 5.);
+                let bar = Rect::new(r.x + 17., r.bottom() - if footer { 8. } else { 12. }, r.w - 34., 5.);
                 p.rect(bar, LINE, 3.);
                 match frac {
                     Some(f) => {
@@ -465,7 +474,7 @@ impl AppState {
                 self.button(
                     &mut p,
                     UNDO,
-                    Rect::new(r.right() - 108., r.y + 8., 98., 38.),
+                    Rect::new(r.right() - 108., r.y + if footer { 3. } else { 8. }, 98., if footer { 30. } else { 38. }),
                     "Undo",
                     true,
                 )
@@ -492,8 +501,9 @@ impl AppState {
         p.gradient(badge, GRAD, 45., 8.);
         p.text_center("LMB", badge.x + badge.w * 0.5, y + 47., ty(14.), DARK);
         label(p, "LAUNCHER", badge.right() + 11., y + 48., 22., WHITE);
-        if (self.game_running && self.page != Page::Home) || self.launch.is_some() {
-            self.banner_strip(p, Rect::new(x + 35., y + 66., 1210., 34.), &Banner {
+        if ((self.game_running && self.page != Page::Home) || self.launch.is_some())
+            && self.save_error.is_none() && !self.external {
+            self.banner_strip(p, Rect::new(x + 35., y + 64., 1210., 28.), &Banner {
                 text: "Game is running — edit settings in F10 (changes reload automatically when you exit)".into(),
                 buttons: vec![],
                 alert: false,
@@ -507,7 +517,7 @@ impl AppState {
             self.button(p, NAV + i as u32, r, t, current == Some(i))
         }
         if self.external && self.page != Page::Home {
-            let r = Rect::new(x + 35., y + 82., 1210., 36.);
+            let r = Rect::new(x + 35., y + 64., 1210., 36.);
             p.rect(r, ALERT, 8.);
             label(
                 p,
@@ -767,7 +777,7 @@ impl AppState {
                 ("windows.developer_mode", _) => &[(DEVELOPER, "Open settings", 132.)],
                 ("windows.power_plan", _) => &[(POWER_SETTINGS, "Open settings", 132.)],
                 ("system.pagefile", HealthSeverity::Warning) => &[
-                    (PAGEFILE, "Fix pagefile (Admin)", 184.),
+                    (PAGEFILE, "Fix pagefile (Admin)", 208.),
                     (PAGEFILE_SETTINGS, "Manual", 80.),
                 ],
                 _ => &[],
@@ -911,16 +921,15 @@ impl AppState {
             }
             2 => {
                 label(p, "Pick a quality preset", left, y + 210., 40., WHITE);
-                let gb = self
-                    .hw
-                    .dedicated_mib
-                    .map_or("your".to_string(), readable_mib);
+                let preset = preset_library::display_name(&BUILTIN_PRESETS[self.recommended()].name);
+                let recommendation = if let Some(mib) = self.hw.dedicated_mib.filter(|&n| n > 0) {
+                    format!("Recommended for your {} GPU: {preset}", readable_mib(mib))
+                } else {
+                    format!("Suggested preset: {preset}")
+                };
                 label(
                     p,
-                    &format!(
-                        "Recommended for your {gb} GPU: {}",
-                        preset_library::display_name(&BUILTIN_PRESETS[self.recommended()].name)
-                    ),
+                    &recommendation,
                     left,
                     y + 256.,
                     18.,
@@ -976,11 +985,16 @@ impl AppState {
             }
         }
     }
-    fn item_height(item: Item) -> f32 {
+    fn item_height(&self, p: &mut Painter, item: Item) -> f32 {
         match item {
             Item::Head(_) => HEAD_H,
             Item::Row(_) | Item::MfgUnlocker => ROW_STRIDE,
-            Item::Guard(_) => GUARD_H,
+            Item::Guard(i) => {
+                let guard = &self.guardrails[i];
+                let lines = p.wrapped_height(&guard.detail, LIST_W - 28., ty(14.));
+                let actions = self.writable() && !guard.fixes.is_empty();
+                32. + lines + if actions { 52. } else { 16. }
+            }
             Item::Preset(_) | Item::Choice(..) => OPTION_H,
         }
     }
@@ -988,7 +1002,7 @@ impl AppState {
         let title = self.page.section().unwrap().title();
         label(p, title, x + LIST_X, y + 140., 30., WHITE);
         if self.page == Page::Graphics {
-            self.button(p, PIC_OPEN, Rect::new(x + SIDE_X, y + 106., SIDE_W, 40.), "画质预设管理", false);
+            self.button(p, PIC_OPEN, Rect::new(x + SIDE_X, y + 106., SIDE_W, 40.), "Manage presets", false);
         }
         let bar = Rect::new(x + 420., y + 106., 382., 38.);
         let has_query = !self.settings_search.is_empty();
@@ -1049,13 +1063,13 @@ impl AppState {
             self.mark(p, SETTINGS_SEARCH_CLEAR, clr);
         }
         let items = self.items();
-        let total: f32 = items.iter().map(|i| Self::item_height(*i)).sum();
+        let heights: Vec<_> = items.iter().map(|i| self.item_height(p, *i)).collect();
+        let total: f32 = heights.iter().sum();
         let view = LIST_BOTTOM - LIST_TOP;
         self.scroll_max = (total - view).max(0.);
         if std::mem::take(&mut self.reveal) {
             let mut top = 0.;
-            for item in &items {
-                let hh = Self::item_height(*item);
+            for (item, &hh) in items.iter().zip(&heights) {
                 let id = match item {
                     Item::Row(i) => ROW + *i as u32,
                     Item::Head(Section::Raw) => RAW_TOGGLE,
@@ -1102,8 +1116,7 @@ impl AppState {
                 SUB,
             );
         }
-        for item in items {
-            let hh = Self::item_height(item);
+        for (item, hh) in items.into_iter().zip(heights) {
             if top + hh >= y + LIST_TOP && top <= y + LIST_BOTTOM {
                 match item {
                     Item::Head(section) => self.section_head(p, x, top, section),
@@ -1130,7 +1143,7 @@ impl AppState {
                             self.selected_token(i) == *value,
                         );
                     }
-                    Item::Guard(i) => self.setting_guard(p, x, top, i),
+                    Item::Guard(i) => self.setting_guard(p, x, top, i, hh),
                     Item::MfgUnlocker => self.mfg_controls(p, x + LIST_X, top),
                 }
             }
@@ -1174,9 +1187,9 @@ impl AppState {
         let name = fit(p, name, rect.w - 28., 16.);
         self.button(p, id, rect, &name, selected);
     }
-    fn setting_guard(&mut self, p: &mut Painter, x: f32, top: f32, i: usize) {
+    fn setting_guard(&mut self, p: &mut Painter, x: f32, top: f32, i: usize, height: f32) {
         let guard = self.guardrails[i].clone();
-        let r = Rect::new(x + LIST_X, top, LIST_W, GUARD_H - 6.);
+        let r = Rect::new(x + LIST_X, top, LIST_W, height - 6.);
         let color = if guard.severity == frontier::GuardrailSeverity::Conflict {
             PINK
         } else {
@@ -1184,13 +1197,14 @@ impl AppState {
         };
         p.rect(r, PANEL, 9.);
         p.border(r, color.alpha(0.5), 1., 9., None);
-        label(p, &guard.title, r.x + 14., r.y + 22., 16., color);
-        p.wrap(&guard.detail, r.x + 14., r.y + 43., r.w - 28., ty(14.), SUB);
-        if self.writable() {
+        let title = fit(p, &guard.title, r.w - 28., 16.);
+        label(p, &title, r.x + 14., r.y + 23., 16., color);
+        p.wrap(&guard.detail, r.x + 14., r.y + 48., r.w - 28., ty(14.), SUB);
+        if self.writable() && !guard.fixes.is_empty() {
+            let stride = ((r.w - 18.) / guard.fixes.len() as f32).min(370.);
             for (j, fix) in guard.fixes.iter().enumerate() {
-                let rect = Rect::new(r.x + 14. + j as f32 * 310., r.bottom() - 30., 300., 26.);
-                let title = fit(p, &fix.label, rect.w - 18., 14.);
-                self.button(p, GUARD + i as u32 * 4 + j as u32, rect, &title, false);
+                let rect = Rect::new(r.x + 14. + j as f32 * stride, r.bottom() - 38., stride - 10., 30.);
+                self.button(p, GUARD + i as u32 * 4 + j as u32, rect, &fix.label, false);
             }
         }
     }
@@ -1216,7 +1230,8 @@ impl AppState {
             WHITE.alpha(a),
         );
         if let Some(badge) = badge {
-            label(p, badge, r.x + 18., r.y + 46., 13., AMBER);
+            let badge = fit(p, badge, 380., 13.);
+            label(p, &badge, r.x + 18., r.y + 47., 13., AMBER);
         }
         if !enabled {
             p.hit(id, Part::Label, r);
@@ -1239,7 +1254,9 @@ impl AppState {
             Kind::Slider { min, max, .. } => {
                 let raw = row.value(&self.settings);
                 let v = raw.parse::<i64>().unwrap_or(min);
-                let track = Rect::new(r.right() - 330., r.y + 27., 200., 6.);
+                let value = row.label(&raw);
+                let width = p.measure(&value, ty(16.), true);
+                let track = Rect::new(r.right() - 330., r.y + 27., (288. - width).clamp(100., 200.), 6.);
                 let f = ((v - min) as f32 / (max - min).max(1) as f32).clamp(0., 1.);
                 p.hit(id, Part::Row, r);
                 p.rect(track, LINE, 3.);
@@ -1251,7 +1268,7 @@ impl AppState {
                 );
                 p.hit(id, Part::SliderTrack, track);
                 p.text_right(
-                    &row.label(&raw),
+                    &value,
                     r.right() - 20.,
                     r.y + 37.,
                     ty(16.),
@@ -1328,44 +1345,66 @@ impl AppState {
             .contains(&focus)
             .then(|| (focus - ROW) as usize)
             .and_then(|i| ROWS.get(i));
-        let about = row.map_or("", |row| row.about);
-        let about_h = if about.is_empty() {
-            0.
-        } else {
-            p.wrapped_height(about, SIDE_W - 40., ty(15.)) + 10.
+        let graphics = self.page == Page::Graphics;
+        let update_h = 160. + if self.update.is_some() { 84. } else { 0. }
+            + if self.rollback.is_some() { 44. } else { 0. };
+        let reserve = match self.page {
+            Page::PreLaunch => update_h + 16.,
+            Page::Experimental => 336.,
+            _ => 0.,
         };
-        let r = Rect::new(x + SIDE_X, y + LIST_TOP + 22., SIDE_W, 240. + about_h);
+        let mut blocks = Vec::new();
+        if let Some(row) = row {
+            for (s, color) in [(row.about, WHITE), (row.help, SUB)] {
+                if !s.is_empty() { blocks.push((s.to_owned(), color)); }
+            }
+            if row.key == "minc_pad_backend" {
+                if !self.launcher_pad.is_empty() { blocks.push((self.launcher_pad.clone(), CYAN)); }
+                for info in &self.pad_status { blocks.push((info.clone(), CYAN)); }
+            }
+            for (id, name, truth) in frontier::pipeline_features(&self.pipeline) {
+                if Self::guard_for_row(row.key).contains(&id) {
+                    blocks.push((format!("{name} · {}", truth.effective), CYAN));
+                }
+            }
+        }
+        if graphics && let Some(notice) = &self.preset_notice {
+            blocks.push((notice.clone(), AMBER));
+        }
+        let token = ty(15.);
+        let width = SIDE_W - 44.;
+        let mut height = 0.;
+        let mut offsets = Vec::with_capacity(blocks.len());
+        for (s, _) in &blocks {
+            offsets.push(height);
+            height += p.wrapped_height(s, width, token) + 10.;
+        }
+        let foot = if graphics { 65. } else { 12. };
+        let available = LIST_BOTTOM - LIST_TOP - 22. - reserve;
+        let h = (50. + height + foot).max(240.).min(available);
+        let r = Rect::new(x + SIDE_X, y + LIST_TOP + 22., SIDE_W, h);
         boxy(p, r, PANEL.with_alpha(235));
         if let Some(row) = row {
             let t = fit(p, row.title, SIDE_W - 40., 19.);
             label(p, &t, r.x + 20., r.y + 36., 19., WHITE);
-            if !about.is_empty() {
-                p.wrap(about, r.x + 20., r.y + 68., SIDE_W - 40., ty(15.), WHITE);
-            }
-            p.wrap(
-                row.help,
-                r.x + 20.,
-                r.y + 68. + about_h,
-                SIDE_W - 40.,
-                ty(15.),
-                SUB,
-            );
-            let mut top = r.y + 113. + about_h;
-            if row.key == "minc_pad_backend" {
-                for info in std::iter::once(&self.launcher_pad).chain(&self.pad_status).filter(|s| !s.is_empty()).take(5) {
-                    let value = fit(p, info, SIDE_W - 40., 14.);
-                    label(p, &value, r.x + 20., top, 14., CYAN);
-                    top += 23.;
-                }
-            }
-            for (id, name, truth) in frontier::pipeline_features(&self.pipeline) {
-                if Self::guard_for_row(row.key).contains(&id) {
-                    let status = format!("{name} · {}", truth.effective);
-                    let value = fit(p, &status, SIDE_W - 40., 15.);
-                    label(p, &value, r.x + 20., top, 15., CYAN);
-                    top += 26.;
-                }
-            }
+        }
+        let view = Rect::new(r.x + 18., r.y + 50., SIDE_W - 32., h - 50. - foot);
+        self.detail_view = Some(p.px(view));
+        if self.detail_row != focus {
+            self.detail_row = focus;
+            self.detail_scroll = 0.;
+        }
+        self.detail_limit = (height - view.h).max(0.);
+        self.detail_scroll = self.detail_scroll.clamp(0., self.detail_limit);
+        p.push_clip(view);
+        for ((s, color), offset) in blocks.iter().zip(offsets) {
+            p.wrap_visible(s, r.x + 20., view.y + token.size + offset - self.detail_scroll, width, token, *color);
+        }
+        p.pop_clip();
+        if self.detail_limit > 0. {
+            let bar = view.h * view.h / height;
+            let top = (view.h - bar) * self.detail_scroll / self.detail_limit;
+            p.rect(Rect::new(r.right() - 10., view.y + top, 3., bar), CYAN, 1.);
         }
         if self.page == Page::Graphics {
             if self.writable() {
@@ -1384,29 +1423,12 @@ impl AppState {
                 "Export preset",
                 false,
             );
-            if let Some(notice) = &self.preset_notice {
-                p.wrap(
-                    notice,
-                    r.x + 20.,
-                    r.bottom() + 24.,
-                    SIDE_W - 40.,
-                    ty(15.),
-                    AMBER,
-                );
-            }
         }
         if self.page == Page::Experimental {
             self.paint_large_pages_card(p, x + SIDE_X, r.bottom() + 16., SIDE_W);
         }
         if self.page == Page::PreLaunch {
-            let mut h = 160.;
-            if self.update.is_some() {
-                h += 84.;
-            }
-            if self.rollback.is_some() {
-                h += 44.;
-            }
-            self.paint_updates_card(p, Rect::new(x + SIDE_X, r.bottom() + 16., SIDE_W, h));
+            self.paint_updates_card(p, Rect::new(x + SIDE_X, r.bottom() + 16., SIDE_W, update_h));
         }
     }
     fn paint_large_pages_card(&mut self, p: &mut Painter, x: f32, y: f32, w: f32) {
@@ -1520,10 +1542,12 @@ impl AppState {
             16.,
         );
         p.border(r, LINE, 1., 16., None);
-        let t = fit(p, title, r.w - 110., 19.);
-        label(p, &t, r.x + 20., r.y + 40., 19., WHITE);
-        let s = fit(p, sub, r.w - 40., 14.);
-        p.text(&s, r.x + 20., r.y + 70., ty(14.), SUB, false);
+        let diag = self.page == Page::Diagnostics;
+        let end: f32 = if diag { 166. } else { 40. };
+        let t = fit(p, title, r.w - end.max(110.), 19.);
+        label(p, &t, r.x + 20., r.y + if diag { 26. } else { 40. }, 19., WHITE);
+        let s = fit(p, sub, r.w - end, 14.);
+        p.text(&s, r.x + 20., r.y + if diag { 51. } else { 70. }, ty(14.), SUB, false);
         p.hit(id, Part::Button, r);
         self.mark(p, id, r);
     }
@@ -1564,7 +1588,9 @@ impl AppState {
         );
         let ver_fit = fit(p, &ver_line, r.w - 40., 15.);
         label(p, &ver_fit, r.x + 20., r.y + 62., 15., SUB);
-        let status_line = self.update_status_line();
+        let status_line = if matches!(self.update_check_state, UpdateCheckState::Idle) {
+            "Check manually or choose a channel.".to_owned()
+        } else { self.update_status_line() };
         let status_fit = fit(p, &status_line, r.w - 40., 15.);
         let status_col = if self.update.is_some() { CYAN } else { WHITE };
         label(p, &status_fit, r.x + 20., r.y + 90., 15., status_col);
@@ -1703,8 +1729,8 @@ impl AppState {
             let r = Rect::new(x + 48., y + 192. + 75. * i as f32, 1178., 70.);
             self.tile(p, id, r, title, note);
             let on = flags[i];
-            label(p, if on { "On" } else { "Off" }, r.right() - 126., r.y + 45., 17., if on { CYAN } else { SUB });
-            self.toggle(p, id, r.right() - 78., r.y + 26., on);
+            label(p, if on { "On" } else { "Off" }, r.right() - 126., r.y + 41., 17., if on { CYAN } else { SUB });
+            self.toggle(p, id, r.right() - 78., r.y + 20., on);
         }
         for (i, (id, title)) in [
             (DIAG_ALL, "Enable all"), (DIAG_NONE, "Disable all"),
@@ -1717,7 +1743,8 @@ impl AppState {
             self.last_sample = Some((Instant::now(), latest_performance(&self.root)));
         }
         let sample = self.last_sample.as_ref().and_then(|(_, text)| text.as_deref());
-        label(p, sample.unwrap_or("Enable Game performance to see FPS and VRAM samples here."), x + 48., y + 696., 16., CYAN);
+        let summary = fit(p, sample.unwrap_or("Enable Game performance to see FPS and VRAM samples here."), 1178., 16.);
+        label(p, &summary, x + 48., y + 696., 16., CYAN);
     }
 
     fn tools(&mut self, p: &mut Painter, x: f32, y: f32) {
@@ -2254,8 +2281,9 @@ impl AppState {
                 .collect::<Vec<_>>()
                 .join("  ");
             if diag.faulting_pipelines.len() > 4 {
-                shown.push_str(&format!("  +{} more", diag.faulting_pipelines.len() - 4));
+                shown = format!("{shown}, +{} more", diag.faulting_pipelines.len() - 4);
             }
+            let shown = fit(p, &shown, 1184., 15.);
             p.text(&shown, x + 48., top + 26., ty(15.), WHITE, true);
             top += 56.;
         }

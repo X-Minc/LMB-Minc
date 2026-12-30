@@ -50,6 +50,7 @@ const BLURB_H: f32 = 92.0;
 const EXPORT_H: f32 = 34.0;
 pub const EXPORT_LABEL: &str = "Export Preset";
 pub const EXIT_GAME_LABEL: &str = "Exit Game";
+const BUNDLE_LABEL: &str = "Bug Bundle (Ctrl+F12)";
 const FOOTER_TYPE: TypeToken = TypeToken {
     size: 15.0,
     line: 20.0,
@@ -337,13 +338,10 @@ fn sheet(p: &mut Painter, v: &View, achievements: Option<&AchievementsSnapshot>)
             stack_top = blurb_y;
         }
 
-        p.push_clip(Rect::new(
-            sheet.x,
-            ROWS_TOP - 4.0,
-            sw,
-            stack_top - ROWS_TOP - 4.0,
-        ));
-        let scroll = row_scroll(v.focus_y, v.rows.len(), stack_top - 8.0 - ROWS_TOP);
+        // Keep a row's title and status together above the variable-height cards.
+        let view_h = whole_rows_height(stack_top - 8.0 - ROWS_TOP);
+        p.push_clip(Rect::new(sheet.x, ROWS_TOP - 4.0, sw, view_h + 8.0));
+        let scroll = row_scroll(v.focus_y, v.rows.len(), view_h);
         rows(p, v, x, right, scroll);
         p.pop_clip();
 
@@ -398,11 +396,19 @@ fn export_button(p: &mut Painter, v: &View, r: Rect) {
 }
 
 fn bundle_button(p: &mut Painter, v: &View, r: Rect) {
-    footer_button(p, v, r, v.footer_slot_base + 1, "Bug Bundle (Ctrl+F12)", node::BUG_BUNDLE);
+    footer_button(p, v, r, v.footer_slot_base + 1, BUNDLE_LABEL, node::BUG_BUNDLE);
 }
 
 fn exit_game_button(p: &mut Painter, v: &View, r: Rect) {
     footer_button(p, v, r, v.footer_slot_base + 2, EXIT_GAME_LABEL, node::EXIT_GAME);
+}
+
+fn footer_type(p: &mut Painter, label: &str, width: f32) -> TypeToken {
+    let mut token = FOOTER_TYPE;
+    while token.size > 12.0 && p.measure(label, token, false) + 16.0 > width {
+        token.size -= 1.0;
+    }
+    token
 }
 
 fn footer_button(p: &mut Painter, v: &View, r: Rect, slot: usize, label: &str, node: u32) {
@@ -412,8 +418,14 @@ fn footer_button(p: &mut Painter, v: &View, r: Rect, slot: usize, label: &str, n
         p.rect(r, faded(vd::SURFACE_BASE, 0.85), vd::RADIUS_PILL);
         p.border(r, vd::BORDER_STRONG, 1.0, vd::RADIUS_PILL, None);
     }
-    p.text_center(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 5.0, FOOTER_TYPE, vd::TEXT_PRIMARY);
+    let token = footer_type(p, label, r.w);
+    p.text_center(label, r.x + r.w * 0.5, r.y + r.h * 0.5 + 5.0, token, vd::TEXT_PRIMARY);
     p.hit(node, Part::Button, r);
+}
+
+fn whole_rows_height(available: f32) -> f32 {
+    let rows = ((available + 6.0) / ROW_H).floor();
+    if rows < 1.0 { available.max(0.0) } else { rows * ROW_H - 6.0 }
 }
 
 /// How far the rows scroll up so the focused one shows whole in `view_h`; none while every row fits.
@@ -421,6 +433,19 @@ pub fn row_scroll(focus_y: f32, rows: usize, view_h: f32) -> f32 {
     let content = rows as f32 * ROW_H - 6.0;
     let max = (content - view_h).max(0.0);
     (focus_y + ROW_H - 6.0 - view_h).clamp(0.0, max)
+}
+
+// Keep the insertion point visible without changing the query used by the search.
+fn search_suffix(p: &mut Painter, query: &str, editing: bool, width: f32) -> Line<48> {
+    let cursor = if editing { "_" } else { "" };
+    let mut rest = query;
+    loop {
+        let text = Line::format(format_args!("Search: ...{rest}{cursor}"));
+        if rest.is_empty() || p.measure(text.as_str(), ty::TITLE_L, false) <= width {
+            return text;
+        }
+        rest = &rest[rest.chars().next().unwrap().len_utf8()..];
+    }
 }
 
 fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
@@ -439,14 +464,23 @@ fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
         None if v.tab == Tab::Achievements => "Achievements",
         None => v.tab.label(),
     };
+    let seg_w = 104.0;
+    let max_heading = right - 2.0 * seg_w - GAP - x;
+    let search_tail;
+    let heading = if search.is_some() && p.measure(heading, ty::TITLE_L, false) > max_heading {
+        search_tail = search_suffix(p, v.query.as_str(), v.searching, max_heading);
+        search_tail.as_str()
+    } else {
+        heading
+    };
     p.text(heading, x, 88.0, ty::TITLE_L, vd::TEXT_PRIMARY, false);
     let rate_left = rate_badge(p, v, right, 114.0);
-    let long = display_line(&v.display, true);
+    let long = display_line(p, &v.display, true);
     let fits = x + p.measure(long.as_str(), ty::CAPTION, true) + GAP <= rate_left;
     let line = if fits {
         long
     } else {
-        display_line(&v.display, false)
+        display_line(p, &v.display, false)
     };
     p.text(
         line.as_str(),
@@ -458,7 +492,6 @@ fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
     );
 
     let labels = ["Simple", "Advanced"];
-    let seg_w = 104.0;
     let seg = Rect::new(right - seg_w * 2.0, 58.0, seg_w * 2.0, 38.0);
     p.rect(seg, faded(vd::SURFACE_BASE, 0.85), vd::RADIUS_PILL);
     p.border(seg, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_PILL, None);
@@ -492,15 +525,16 @@ fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
     }
 }
 
-fn display_line(d: &DisplayInfo, long: bool) -> Line<96> {
-    let sync = if d.vrr { "VRR" } else { "Fixed" };
+fn display_line(p: &Painter, d: &DisplayInfo, long: bool) -> Line<96> {
+    let sync = (p.translate)(if d.vrr { "VRR" } else { "Fixed" });
+    let nits = (p.translate)("nits");
     match (long, d.hdr) {
         (false, _) => Line::format(format_args!(
             "{} × {} · {} Hz",
             d.width, d.height, d.refresh_hz
         )),
         (true, true) => Line::format(format_args!(
-            "{} × {} · {} Hz {} · HDR {} nits",
+            "{} × {} · {} Hz {} · HDR {} {nits}",
             d.width, d.height, d.refresh_hz, sync, d.peak_nits
         )),
         (true, false) => Line::format(format_args!(
@@ -1120,6 +1154,10 @@ fn glyph_bar(p: &mut Painter, v: &View, x: f32, cy: f32) {
 }
 
 pub fn rate_line_with_status(stats: &PerfStats, status: &PerfStatus) -> Line<96> {
+    rate_line_labeled(stats, status, "VRAM", "RAM")
+}
+
+fn rate_line_labeled(stats: &PerfStats, status: &PerfStatus, vram: &str, memory: &str) -> Line<96> {
     use core::fmt::Write;
     let mut line = if stats.samples == 0 {
         Line::format(format_args!("-- FPS | -- ms"))
@@ -1138,14 +1176,14 @@ pub fn rate_line_with_status(stats: &PerfStats, status: &PerfStatus) -> Line<96>
     if used.is_finite() && used >= 0.0 && total.is_finite() && total > 0.0 {
         let whole = total.round();
         let _ = if (total - whole).abs() < 0.05 {
-            write!(line, " | VRAM {used:.1}/{whole:.0}G")
+            write!(line, " | {vram} {used:.1}/{whole:.0}G")
         } else {
-            write!(line, " | VRAM {used:.1}/{total:.1}G")
+            write!(line, " | {vram} {used:.1}/{total:.1}G")
         };
     }
     let ram = status.ram_used_gb;
     if ram.is_finite() && ram > 0.0 {
-        let _ = write!(line, " | RAM {ram:.1}G");
+        let _ = write!(line, " | {memory} {ram:.1}G");
     }
     line
 }
@@ -1212,14 +1250,15 @@ fn timing_line(gpu_ms: Option<f32>, cpu_ms: f32) -> Option<Line<128>> {
     }
 }
 
-fn hud_details(v: &View) -> ([Line<128>; 3], usize) {
+fn hud_details(v: &View, translate: fn(&str) -> std::borrow::Cow<'_, str>) -> ([Line<128>; 3], usize) {
+    let low = translate("1% low");
     let status = &v.status;
     let low_line = if let Some((base, out)) = base_and_output_low1_fps(&v.stats, status) {
-        Line::format(format_args!("1% low  {base:.0}->{out:.0} FPS"))
+        Line::format(format_args!("{low}  {base:.0}->{out:.0} FPS"))
     } else if v.stats.low1_fps.is_finite() && v.stats.low1_fps > 0.0 {
-        Line::format(format_args!("1% low  {:.0} FPS", v.stats.low1_fps))
+        Line::format(format_args!("{low}  {:.0} FPS", v.stats.low1_fps))
     } else {
-        Line::format(format_args!("1% low  --"))
+        Line::format(format_args!("{low}  --"))
     };
     let (fg, _) = fg_line(status);
     let upscaler = if status.upscaler.is_empty() { "Native" } else { status.upscaler };
@@ -1231,7 +1270,7 @@ fn hud_details(v: &View) -> ([Line<128>; 3], usize) {
         rows[len] = timing;
         len += 1;
     }
-    rows[len] = Line::format(format_args!("{upscaler}  |  {}", fg.as_str()));
+    rows[len] = Line::format(format_args!("{}  |  {}", translate(upscaler), translate(fg.as_str())));
     len += 1;
     (rows, len)
 }
@@ -1670,9 +1709,9 @@ fn hud_footprint(p: &mut Painter, v: &View) -> Option<Rect> {
     if is_classic_hud(v) {
         return Some(classic_hud_footprint(p, v));
     }
-    let rate = rate_line_with_status(&v.stats, &v.status);
+    let rate = rate_line_labeled(&v.stats, &v.status, &(p.translate)("VRAM"), &(p.translate)("RAM"));
     let specs = hud_specs_line(&v.status);
-    let (details, len) = hud_details(v);
+    let (details, len) = hud_details(v, p.translate);
     Some(hud_layout(p, v, rate.as_str(), specs, &details[..len]))
 }
 
@@ -1681,9 +1720,9 @@ fn hud(p: &mut Painter, v: &View) {
         classic_hud(p, v);
         return;
     }
-    let rate = rate_line_with_status(&v.stats, &v.status);
+    let rate = rate_line_labeled(&v.stats, &v.status, &(p.translate)("VRAM"), &(p.translate)("RAM"));
     let specs = hud_specs_line(&v.status);
-    let (details, len) = hud_details(v);
+    let (details, len) = hud_details(v, p.translate);
     let details = &details[..len];
     let r = hud_layout(p, v, rate.as_str(), specs, details);
     p.set_opacity(v.hud_vis);
@@ -2853,7 +2892,7 @@ mod tests {
 
         let rate = rate_line_with_status(&v.stats, &v.status);
         assert!(!rate.as_str().contains("VRAM"), "zero VRAM budget must not print: {}", rate.as_str());
-        let (details, len) = hud_details(&v);
+        let (details, len) = hud_details(&v, |s| std::borrow::Cow::Borrowed(s));
         let lines: Vec<&str> = details[..len].iter().map(Line::as_str).collect();
         assert_eq!(lines[0], "1% low  50->200 FPS");
         assert_eq!(lines[1], "CPU  3.4 ms");
@@ -2865,7 +2904,7 @@ mod tests {
         v.status.fg = FgHealth::Off;
         v.status.fg_factor = 1;
         v.stats.gpu_ms = Some(6.2);
-        let (details_no_fg, len_no_fg) = hud_details(&v);
+        let (details_no_fg, len_no_fg) = hud_details(&v, |s| std::borrow::Cow::Borrowed(s));
         assert_eq!(details_no_fg[0].as_str(), "1% low  200 FPS");
         assert_eq!(details_no_fg[1].as_str(), "GPU  6.2 ms  |  CPU  3.4 ms");
         assert_eq!(len_no_fg, 3);
@@ -3019,19 +3058,38 @@ mod tests {
     }
 
     #[test]
-    fn both_footer_buttons_fit_their_half_of_the_narrowest_box() {
+    fn sheet_fits_all_three_buttons_and_keeps_the_search_cursor_visible() {
         use larp_ui::primitives::{FramePacket, OutputSpec};
         use larp_ui::text::TextSystem;
         let mut packet = FramePacket::with_capacity();
         let mut text = TextSystem::new();
-        packet.reset(OutputSpec::new(1920, 1080, 1), 1);
-        let mut p = Painter::new(&mut packet, &mut text);
-        let half = (SHEET_MIN_W - 2.0 * PAD + 24.0 - GAP) * 0.5;
-        for label in [EXPORT_LABEL, bundle::BUTTON_LABEL] {
-            let w = p.measure(label, FOOTER_TYPE, false);
-            assert!(w + 24.0 <= half, "{label} is {w:.0} wide in a {half:.0} button");
+        let third = (SHEET_MIN_W - 2.0 * PAD + 24.0 - GAP * 2.0) / 3.0;
+        for h in [720, 1080, 1440, 2160] {
+            packet.reset(OutputSpec::new(h * 16 / 9, h, 1), 1);
+            let mut p = Painter::new(&mut packet, &mut text);
+            for zh in [false, true] {
+                if zh { p.translate = crate::zh::translate; }
+                for label in [EXPORT_LABEL, BUNDLE_LABEL, EXIT_GAME_LABEL] {
+                    let token = footer_type(&mut p, label, third);
+                    assert!(p.measure(label, token, false) + 16.0 <= third, "{h}: {label}");
+                }
+            }
+            let room = SHEET_MIN_W - 2.0 * PAD - 208.0 - GAP;
+            let text = search_suffix(&mut p, "超分辨率质量与光线重建设置", true, room);
+            assert!(text.as_str().ends_with("设置_"));
+            assert!(p.measure(text.as_str(), ty::TITLE_L, false) <= room);
         }
-        assert!(bundle::BUTTON_LABEL.contains(bundle::HOTKEY));
+        assert!(BUNDLE_LABEL.contains(bundle::HOTKEY));
+    }
+
+    #[test]
+    fn cards_never_leave_half_a_status_row_visible() {
+        for room in [354.0, 440.0, 542.0, 631.0, 733.0] {
+            let height = whole_rows_height(room);
+            assert!(height <= room && height + ROW_H > room);
+            assert_eq!((height + 6.0) % ROW_H, 0.0);
+            assert_eq!(row_scroll(11.0 * ROW_H, 12, height) % ROW_H, 0.0);
+        }
     }
 
     #[test]

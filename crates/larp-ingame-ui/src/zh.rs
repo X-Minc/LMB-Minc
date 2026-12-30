@@ -786,6 +786,9 @@ pub(super) fn label(s: &str) -> &str {
         }
         "Using RR Mode" => "使用光线重建模式",
         "VOLUME" => "音量",
+        "RAM" => "内存",
+        "nits" => "尼特",
+        "1% low" => "1% 低帧",
         "VRAM" => "显存",
         "VSync at 60 Hz or below limits frame generation to 2x" => {
             "垂直同步在 60 Hz 及以下限制为 2 倍帧生成。"

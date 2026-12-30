@@ -342,6 +342,19 @@ impl<'a> Painter<'a> {
         color: Rgba,
         tabular: bool,
     ) -> f32 {
+        let localized = (self.translate)(s);
+        self.localized_text(&localized, x, baseline, token, color, tabular)
+    }
+
+    fn localized_text(
+        &mut self,
+        s: &str,
+        x: f32,
+        baseline: f32,
+        token: TypeToken,
+        color: Rgba,
+        tabular: bool,
+    ) -> f32 {
         let px = self.text_px(token);
         let clip = self.clip();
         let (ox, oy) = (self.tx(x).round(), self.ty(baseline).round());
@@ -350,7 +363,7 @@ impl<'a> Painter<'a> {
         let mut error = None;
         let width = self
             .text
-            .layout(&(self.translate)(s), weight(token), px, tabular, ox, oy, |g| {
+            .layout(s, weight(token), px, tabular, ox, oy, |g| {
                 let w = (g.uv[2] - g.uv[0]) as f32;
                 let h = (g.uv[3] - g.uv[1]) as f32;
                 let mut quad = q(
@@ -390,60 +403,6 @@ impl<'a> Painter<'a> {
         self.text(s, cx - w * 0.5, baseline, token, color, false);
     }
 
-    fn wrap_lines(
-        &mut self,
-        s: &str,
-        max_w: f32,
-        token: TypeToken,
-        mut line: impl FnMut(&mut Self, &str, usize),
-    ) -> usize {
-        let localized = (self.translate)(s);
-        let s = localized.as_ref();
-        if s.chars().any(|c| c as u32 >= 0x2e80) {
-            let mut start = 0;
-            let mut width = 0.;
-            let mut count = 0;
-            let px = self.text_px(token);
-            for (i, c) in s.char_indices() {
-                let advance = self.text.glyph(weight(token), px, c).advance / self.s;
-                if c == '\n' || (i > start && width + advance > max_w) {
-                    line(self, s[start..i].trim_end(), count);
-                    count += 1;
-                    start = i;
-                    width = 0.;
-                    if c.is_whitespace() {
-                        start += c.len_utf8();
-                        continue;
-                    }
-                }
-                width += advance;
-            }
-            if start < s.len() {
-                line(self, &s[start..], count);
-                count += 1;
-            }
-            return count;
-        }
-        let mut start = 0usize;
-        let mut end = 0usize;
-        let mut n = 0usize;
-        for (i, word) in s.split(' ').enumerate() {
-            let word_start = s[end..].find(word).map_or(end, |o| end + o);
-            let word_end = word_start + word.len();
-            if i > 0 && self.measure(&s[start..word_end], token, false) > max_w {
-                line(self, &s[start..end], n);
-                n += 1;
-                start = word_start;
-            }
-            end = word_end;
-        }
-        if end > start {
-            line(self, &s[start..end], n);
-            n += 1;
-        }
-        n
-    }
-
     pub fn wrap(
         &mut self,
         s: &str,
@@ -454,7 +413,7 @@ impl<'a> Painter<'a> {
         color: Rgba,
     ) -> f32 {
         let n = self.wrap_lines(s, max_w, token, |p, l, i| {
-            p.text(l, x, baseline + i as f32 * token.line, token, color, false);
+            p.localized_text(l, x, baseline + i as f32 * token.line, token, color, false);
         });
         baseline + n.saturating_sub(1) as f32 * token.line
     }
@@ -1853,6 +1812,9 @@ fn quicksheet(p: &mut Painter, state: &SceneState) {
     );
     p.hit(node::RESTART, Part::Button, btn);
 }
+
+#[path = "wrapping.rs"]
+mod wrapping;
 
 #[cfg(test)]
 mod tests {
