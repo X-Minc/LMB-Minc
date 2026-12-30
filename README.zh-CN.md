@@ -1,6 +1,6 @@
 # LMB-Minc
 
-[English](README.md) · **简体中文** · [更新记录](CHANGELOG.md) · [源码构建](BUILD.md)
+[English](README.md) · **简体中文** · [更新记录](CHANGELOG.zh-CN.md) · [源码构建](BUILD.zh-CN.md)
 
 LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，让你在支持 Direct3D 12 的 Windows x64 系统上运行 Xbox Series（GDK）游戏。请自行准备游戏文件。
 
@@ -8,7 +8,7 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 ## 快速开始
 
-1. 从[发布页](https://github.com/X-Minc/LMB-Minc/releases)下载已发布的 Win64 ZIP，或按[构建指南](BUILD.md)构建当前源码。将 ZIP 完整解压到新目录。
+1. 从[发布页](https://github.com/X-Minc/LMB-Minc/releases)下载已发布的 Win64 ZIP，或按[构建指南](BUILD.zh-CN.md)构建当前源码。将 ZIP 完整解压到新目录。
 2. 双击 `start-portable.cmd`。脚本会在安装目录中创建 `appdata` 文件夹，存放便携版应用数据。
 3. 进入启动器后可直接调整设置。准备好游戏文件后，点 **开始游戏** 下方的 **添加游戏目录**。首次安装时，性能悬浮窗和详细诊断默认关闭。
 

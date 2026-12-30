@@ -1,6 +1,6 @@
 # LMB-Minc changelog
 
-[User guide](README.md) · [简体中文使用指南](README.zh-CN.md) · [Build instructions](BUILD.md)
+[User guide](README.md) · [Chinese edition](CHANGELOG.zh-CN.md) · [Build instructions](BUILD.md)
 
 ## [1.1.0](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.0)
 
@@ -9,12 +9,6 @@
 Beer RR (RR RAW) could remain inactive when the GPU memory budget triggered automatic heap sharing. Water reflection snapshots now use copy barriers compatible with buffers that lack UAV support. The engine keeps reflection resources separate while allowing other eligible resources to share memory. If it cannot verify the reflection allocation path, the shared-pool configuration falls back to standard Ray Reconstruction.
 
 Install the updated 1.1.0 ZIP and restart the game with Beer RR enabled on a supported RTX GPU. In `logs/play.log.err`, `LARP_RR_RAW_ARM ok=1` confirms initialization. Look for `LARP_RR_RAW_STAMP_VERDICT` with `raw=true` to confirm use on a rendered frame.
-
-### Beer RR 修复
-
-修复了显存预算触发自动共享内存池时 Beer RR（RR RAW）无法启用的问题。同时修复了水面反射快照对不支持 UAV 的缓冲区使用无效同步指令的问题。引擎会单独分配反射所需资源，其他符合条件的资源仍可共享显存。如果无法验证反射资源的分配路径，共享池模式下会回退到常规光线重建。
-
-请下载更新后的 1.1.0 压缩包，在支持的 RTX 显卡上开启 Beer RR 并重启游戏。`logs/play.log.err` 中的 `LARP_RR_RAW_ARM ok=1` 表示初始化成功。要确认实际渲染帧使用了原始反射，请查看 `LARP_RR_RAW_STAMP_VERDICT` 中是否出现 `raw=true`。
 
 ### Changes since 1.0.0
 
