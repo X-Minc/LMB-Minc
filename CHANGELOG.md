@@ -2,15 +2,6 @@
 
 [User guide](README.md) · [简体中文使用指南](README.zh-CN.md) · [Build instructions](BUILD.md)
 
-## [1.2.0](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.2.0)
-
-- Configure graphics before choosing a game folder. Review VRAM estimates, input resolution and menu frame limits. Added driving diagnostics and GPU resource reuse controls.
-- The launcher supports SDL and XInput. BetterJoy users can prefer the virtual Xbox controller. Button tracing is under performance diagnostics.
-- Preview and back up mod changes. Preserve disabled entries during updates and retain nested companion files.
-- 支持先设置后选择游戏目录，显示显存估算、内部尺寸和菜单帧率选项。新增驾驶性能诊断与资源复用控制，保留 1.1.0 Hotfix 的 Beer RR 修复。
-- 启动器支持 SDL 和 XInput。BetterJoy 用户可优先使用虚拟 Xbox 手柄，按键诊断位于性能诊断页。
-- 模组导入支持预览和备份。更新保留停用状态，并保留配套配置的相对路径。
-
 ## [1.1.0](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.0)
 
 ### Beer RR hotfix
