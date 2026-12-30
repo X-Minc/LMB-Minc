@@ -2027,7 +2027,8 @@ fn static_view_table_layout(
 
 #[derive(Default)]
 struct Scratch {
-    /// Fallback buffer for stages with `> 32` user-data dwords ([`State::bind_stages`]).
+    /// Packed byte-view entries for stage_lists, then user-data dwords if a stage
+    /// needs more than 32. Each pass fills its own range before reading it.
     values: Vec<u32>,
     /// The tables' user-data dwords of a stage that reads its tables
     /// through lists, by root parameter ([`State::table_lists`]).
@@ -5584,11 +5585,8 @@ impl State {
             changed = true;
         }
         let roots = self.roots(compute);
-        if !changed && roots.get(s) != Some(&Root::Table(handle)) {
-            changed = true;
-        }
-        set(roots, slot, Root::Table(handle));
-        if changed {
+        if changed || roots.get(s) != Some(&Root::Table(handle)) {
+            set(roots, slot, Root::Table(handle));
             self.bind_cache[ci].valid = false;
         }
     }
@@ -6205,10 +6203,12 @@ impl State {
         let vertex_stands = self.input_vertex == Some(vertex_key);
         let index_stands = !indexed || self.input_index == Some(index_key);
         // What stands: its copies' use noted.
-        for (index, shadow, address, len) in &self.input_copies {
-            let (stands, who) = if *index { (indexed && index_stands, Who::Index) } else { (vertex_stands, Who::Vertex) };
-            if stands {
-                shadow.used_by(list, *address, *len, Ask::sized(who, *len));
+        if vertex_stands || (indexed && index_stands) {
+            for (index, shadow, address, len) in &self.input_copies {
+                let (stands, who) = if *index { (indexed && index_stands, Who::Index) } else { (vertex_stands, Who::Vertex) };
+                if stands {
+                    shadow.used_by(list, *address, *len, Ask::sized(who, *len));
+                }
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -10571,6 +10571,8 @@ impl State {
         let single_table_stage = plan.tables.len() == 1;
         let use_provenance = crate::perf_flags::store_provenance();
         let mut last_own_cache_key: Option<(usize, u64, usize)> = None;
+        // Share one list-local buffer across all the tables of this stage.
+        let mut viewed = std::mem::take(&mut self.scratch.values);
         for table_plan in &plan.tables {
             let slot = table_plan.slot;
             let writes = TableWrites::from_plan(table_plan, use_provenance);
@@ -10675,51 +10677,22 @@ impl State {
             let b_gpu = built.gpu;
             let b_room = built.room;
             let table_plan_ptr = std::ptr::from_ref(table_plan) as usize;
-            // The entries named by their bytes' place that the stage reads
-            // and whose word its program takes as a slot alone
-            // (`slot_views`): each with the class the layout names it as.
-            thread_local! {
-                static SCRATCH_VIEWED: std::cell::RefCell<Vec<(u32, ResourceType)>> = const { std::cell::RefCell::new(Vec::new()) };
-            }
-            let mut viewed = SCRATCH_VIEWED.with(|v| {
-                let mut v = v.take();
-                v.clear();
-                v
-            });
-            let takes_slots = table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0);
-            if takes_slots && !built.bytes.is_empty() {
-                for &k in &built.bytes {
-                    let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
-                    if (table_plan.every_slot || slot) && reads.has(u32::from(k)) {
-                        if let Some(kind) = built
-                            .at
-                            .get(k as usize)
-                            .and_then(|&pos| usize::from(pos).checked_sub(1))
-                            .and_then(|idx| built.entries.get(idx))
-                            .map(|&e| entry_kind(e))
-                        {
-                            viewed.push((u32::from(k), kind));
-                        }
-                    }
-                }
-            }
+            collect_byte_views(&mut viewed, built, table_plan, reads);
             let strip_shifts = built.strip_shifts(inputs.packed_shifts);
             let own_cache_key = (cache_on
                 && cfg!(not(feature = "diagnostics"))
                 && single_table_stage
                 && twins.is_empty()
                 && cache_derived_table(strip_shifts, !viewed.is_empty(), &plan.promo_cbvs)
-                && !viewed.iter().any(|&(k, kind)| writes.at(k, kind) == Some(true))
+                && !viewed.iter().any(|&e| writes.at(e & crate::tablefill::INDEX, entry_kind(e)) == Some(true))
                 && picks.is_empty()
                 && reach as usize <= len)
                 .then_some((b_chunk, b_offset, table_plan_ptr));
             if !strip_shifts && twins.is_empty() && viewed.is_empty() && reach as usize <= len {
-                SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
                 starts.push(Placed { slot, source: Source::Table(at), len, chunk: b_chunk, offset: b_offset, gpu: b_gpu, room: b_room });
             } else if let Some(key) = own_cache_key
                 && let Some(&(own_chunk, own_offset, own_len)) = self.own_table_cache.get(&key)
             {
-                SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
                 starts.push(Placed {
                     slot,
                     source: Source::Table(at),
@@ -10776,11 +10749,10 @@ impl State {
                 if table_plan.every_slot {
                     crate::tablefill::add(crate::tablefill::N::ByteViewsEvery, viewed.len() as u64);
                 }
-                for &(k, kind) in &viewed {
-                    let Some(word) = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind, writes.at(k, kind)) else {
-                        SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
-                        return None;
-                    };
+                for &e in &viewed {
+                    let k = e & crate::tablefill::INDEX;
+                    let kind = entry_kind(e);
+                    let word = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind, writes.at(k, kind))?;
                     if let Some(w) = words.get_mut(start + k as usize) {
                         *w = word;
                     }
@@ -10788,7 +10760,6 @@ impl State {
                 if !inputs.packed_shifts {
                     strip_table_words_shifts(&mut words[start..]);
                 }
-                SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0, gpu: 0, room: 0 });
                 last_own_cache_key = own_cache_key;
             }
@@ -10811,6 +10782,7 @@ impl State {
                 }
             }
         }
+        self.scratch.values = viewed;
         // A stage that reads no view table here still reads its view when `t<SLOT_TABLES>` is bound.
         let lone = starts.is_empty();
         if lone && need_t252 {
@@ -14568,6 +14540,80 @@ fn half_twins(
         }
     }
     twins
+}
+
+/// Gather the layout entries read as slots rather than byte addresses.
+/// Keep packed entries so the same DWORD scratch can hold root constants later.
+#[inline]
+fn collect_byte_views(viewed: &mut Vec<u32>, built: &Built, plan: &TablePlan, reads: Reads<'_>) {
+    viewed.clear();
+    if built.bytes.is_empty() || (!plan.every_slot && !plan.slot_bits.iter().any(|&word| word != 0)) {
+        return;
+    }
+    for &k in &built.bytes {
+        let i = usize::from(k);
+        if (plan.every_slot || plan.slot_bits.get(i / 64).is_some_and(|word| word & (1 << (i % 64)) != 0))
+            && reads.has(u32::from(k))
+            && let Some(pos) = built.at.get(i).and_then(|&pos| usize::from(pos).checked_sub(1))
+            && let Some(&entry) = built.entries.get(pos)
+        {
+            debug_assert_eq!(entry & crate::tablefill::INDEX, u32::from(k));
+            viewed.push(entry);
+        }
+    }
+}
+
+#[test]
+fn byte_views_reuse_stage_scratch_and_keep_slot_classes() {
+    use crate::tablefill::{CLASS_SHIFT, INDEX, SRV, UAV};
+    let mut built = Built {
+        entries: vec![(UAV << CLASS_SHIFT) | 65, (SRV << CLASS_SHIFT) | 2, 7],
+        at: vec![0; 66],
+        bytes: vec![2, 7, 8, 65, 69],
+        ..Built::default()
+    };
+    built.at[65] = 1;
+    built.at[2] = 2;
+    built.at[7] = 3;
+    let mut plan = TablePlan { slot_bits: vec![1 << 2, 1 << 1], ..TablePlan::default() };
+    let reads = Reads {
+        named: &[None, None, Some(ResourceType::Srv)],
+        bits: &[],
+        picks: &[8, 65, 69],
+        writes: TableWrites::default(),
+    };
+    let mut scratch = vec![u32::MAX; 64];
+    let initial = scratch.as_ptr();
+    collect_byte_views(&mut scratch, &built, &plan, reads);
+    let decoded = |words: &[u32]| words.iter().map(|&e| (e & INDEX, entry_kind(e))).collect::<Vec<_>>();
+    assert_eq!(decoded(&scratch), [(2, ResourceType::Srv), (65, ResourceType::Uav)]);
+    plan.slot_bits.fill(0);
+    collect_byte_views(&mut scratch, &built, &plan, reads);
+    assert!(scratch.is_empty());
+    plan.every_slot = true;
+    collect_byte_views(&mut scratch, &built, &plan, reads);
+    assert_eq!(decoded(&scratch), [(2, ResourceType::Srv), (65, ResourceType::Uav)]);
+    built.bytes.clear();
+    collect_byte_views(&mut scratch, &built, &plan, reads);
+    assert!(scratch.is_empty());
+    assert_eq!(zero_grow_u32(&mut scratch, 48), &[0; 48]);
+    assert_eq!(scratch.as_ptr(), initial);
+}
+
+#[test]
+fn repeated_table_handle_still_invalidates_on_new_fill_or_root_change() {
+    let mut state = State::default();
+    state.set_table_noted(false, 0, 128, Some(1));
+    state.bind_cache[0].valid = true;
+    state.set_table_noted(false, 0, 128, None);
+    assert!(state.bind_cache[0].valid);
+    state.set_table_noted(false, 0, 128, Some(2));
+    assert!(!state.bind_cache[0].valid);
+    state.set_constants(false, 0, &[7], 0);
+    state.bind_cache[0].valid = true;
+    state.set_table_noted(false, 0, 128, None);
+    assert!(!state.bind_cache[0].valid);
+    assert_eq!(state.graphics[0], Root::Table(128));
 }
 
 /// The kind a list's entry is made readable as: its class in the table's

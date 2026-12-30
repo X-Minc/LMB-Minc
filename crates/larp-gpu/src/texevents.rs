@@ -1051,17 +1051,14 @@ impl Registry {
         }
     }
 
-    /// The starts of the entries whose range meets `[start, end)`.
-    fn meeting(&self, start: u64, end: u64) -> Vec<u64> {
-        let look_from = start.saturating_sub(self.max_size);
-        let before = self
-            .entries
-            .range(look_from..start)
-            .filter(|(a, e)| e.shape.meets(**a, start, end))
-            .map(|(a, _)| *a);
-        before
-            .chain(self.entries.range(start..end).map(|(a, _)| *a))
-            .collect()
+    /// Entries meeting [start, end), in address order. Borrow them while the registry
+    /// is locked so a write needs no temporary address list or second lookup.
+    fn meeting(&self, start: u64, end: u64) -> impl Iterator<Item = (u64, &Entry)> {
+        self.entries
+            .range(start.saturating_sub(self.max_size)..start)
+            .filter(move |(a, e)| e.shape.meets(**a, start, end))
+            .chain(self.entries.range(start..end))
+            .map(|(&a, e)| (a, e))
     }
 }
 
@@ -2111,24 +2108,29 @@ pub(crate) fn placed(view: &View) {
         told(address);
         return;
     };
-    let (kind, refill, others) = with_registry(|r| {
+    #[cfg(feature = "diagnostics")]
+    let mut others: Vec<(u64, u64)> = Vec::new();
+    let (kind, refill) = with_registry(|r| {
         let found = match r.entries.get(&address) {
             Some(e) if e.key == key && e.first == first => (AGAIN, Some(e.hosted.clone())),
             Some(e) if e.key == key => (LEVELS, None),
             Some(_) => (OTHER, None),
             None => (NEW, None),
         };
-        // Other entries this event's range meets, with their events.
-        let others: Vec<(u64, u64)> = r
-            .meeting(address, address + shape.len.max(1))
-            .into_iter()
-            .filter(|&a| a != address)
-            .filter_map(|a| r.entries.get(&a).map(|e| (a, e.serial)))
-            .collect();
-        if !others.is_empty() {
-            add(OVERLAPS, 1);
+        // Only diagnostics consume the overlaps. Avoid scanning back by the
+        // largest texture on every placement in a regular build.
+        #[cfg(feature = "diagnostics")]
+        {
+            others.extend(
+                r.meeting(address, address + shape.len.max(1))
+                    .filter(|(a, _)| *a != address)
+                    .map(|(a, e)| (a, e.serial)),
+            );
+            if !others.is_empty() {
+                add(OVERLAPS, 1);
+            }
         }
-        (found.0, found.1, others)
+        found
     });
     add(EVENTS + kind, 1);
     let refilled = refill.is_some();
@@ -2204,8 +2206,6 @@ pub(crate) fn placed(view: &View) {
             send_late(&late);
         }
     });
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = others;
     #[cfg(feature = "diagnostics")]
     add(EVENT_US, began.elapsed().as_micros() as u64);
 }
@@ -4033,6 +4033,7 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
             told(*a);
         }
         add(REMOVED, gone.len() as u64);
+        #[cfg(feature = "diagnostics")]
         if r.entries
             .range(start.saturating_sub(r.max_size)..start)
             .any(|(a, e)| e.shape.meets(*a, start, end))
@@ -4117,13 +4118,12 @@ fn ours_with(at: usize, len: usize, background: bool, mut send: impl FnMut(&Arc<
     for from in [Some(at), crate::streamed::alias(at)].into_iter().flatten() {
         let (start, end) = (from as u64, (from as u64).saturating_add(len as u64));
         with_registry(|r| {
-            let hit = r.meeting(start, end);
-            if hit.is_empty() {
+            let mut hit = r.meeting(start, end).peekable();
+            if hit.peek().is_none() {
                 return;
             }
             with_queue(|q| {
-                for a in hit {
-                    let Some(e) = r.entries.get(&a) else { continue };
+                for (a, e) in hit {
                     add(OWN_WRITES, 1);
                     // Followed until the entry has a later event or leaves.
                     #[cfg(feature = "diagnostics")]
@@ -4265,6 +4265,32 @@ mod own_write_tests {
     fn shape() -> Arc<Shape> {
         let key = [3, 0, 0, 0, 64, 0, 64, 0x10001, 28, 1, 0, 1, 0, 0];
         Arc::new(make_shape(&key, 0, false).unwrap())
+    }
+
+    #[test]
+    fn meeting_borrows_overlapping_and_new_entries_in_address_order() {
+        let mut registry = Registry::default();
+        let mut shape = shape();
+        // [92, 100) merely touches the write. [96, 104) crosses its start.
+        Arc::get_mut(&mut shape).unwrap().len = 8;
+        registry.max_size = shape.size as u64;
+        for (serial, address) in [108, 100, 96, 104, 92].into_iter().enumerate() {
+            registry.entries.insert(address, Entry {
+                key: shape.desc,
+                first: 0,
+                serial: serial as u64,
+                kind: NEW,
+                shape: shape.clone(),
+                hosted: Hosted::for_test(0),
+                hash: None,
+                frame: 0,
+                #[cfg(feature = "diagnostics")]
+                chain: Default::default(),
+            });
+        }
+        let matches: Vec<_> = registry.meeting(100, 108).map(|(a, e)| (a, e.serial)).collect();
+        assert_eq!(matches, [(96, 2), (100, 1), (104, 3)]);
+        assert!(registry.meeting(116, 120).next().is_none());
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! during `take()` and `give()`, so re-entrant calls on the same thread cleanly
 //! allocate fresh lists without panicking.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -47,6 +47,44 @@ pub(super) struct Lists {
 
 thread_local! {
     static KEPT: RefCell<Lists> = RefCell::new(Lists::default());
+    static GEOMETRIES: Cell<Vec<D3D12_RAYTRACING_GEOMETRY_DESC>> = const { Cell::new(Vec::new()) };
+}
+
+/// Reuse only temporary CPU descriptors, never job addresses or results.
+/// Transfer ownership before callbacks so nested sizing gets a separate buffer.
+pub(super) fn with_geometries<T>(f: impl FnOnce(&mut Vec<D3D12_RAYTRACING_GEOMETRY_DESC>) -> T) -> T {
+    if !on() {
+        return f(&mut Vec::new());
+    }
+    let mut items = GEOMETRIES.try_with(Cell::take).unwrap_or_default();
+    let result = f(&mut items);
+    if items.capacity() <= 256 {
+        items.clear();
+        let _ = GEOMETRIES.try_with(|slot| slot.set(items));
+    }
+    result
+}
+
+#[test]
+fn prebuild_scratch_is_empty_reentrant_and_bounded() {
+    let (ptr, cap) = with_geometries(|outer| {
+        outer.push(D3D12_RAYTRACING_GEOMETRY_DESC::default());
+        with_geometries(|inner| {
+            assert!(inner.is_empty());
+            inner.push(D3D12_RAYTRACING_GEOMETRY_DESC::default());
+            assert_ne!(inner.as_ptr(), outer.as_ptr());
+        });
+        assert_eq!(outer.len(), 1);
+        (outer.as_ptr(), outer.capacity())
+    });
+    with_geometries(|items| {
+        assert!(items.is_empty());
+        if on() {
+            assert_eq!((items.as_ptr(), items.capacity()), (ptr, cap));
+        }
+        items.reserve(257);
+    });
+    with_geometries(|items| assert_eq!(items.capacity(), 0));
 }
 
 /// Takes this thread's cached lists from its last call (or fresh ones if off / re-entrant).

@@ -13,6 +13,8 @@ mod offlock_prep_tests;
 pub(crate) mod sendprep;
 pub(crate) mod slow_submit;
 mod submit_batch;
+mod submit_scratch;
+use submit_scratch::SubmitScratch;
 mod submit_workers;
 mod vblanks;
 
@@ -9726,7 +9728,7 @@ fn plan_card_order(runs: &[&HostList]) {
     // The steps, one list after another: (list, step index, step address, kind,
     // the title bytes it touches, the copy pointer it names). Kinds: 0 copy
     // (and its source second), 1 fill, 2 refresh, 3 other reads, 4 shader
-    // writes, 5 a step that may write title memory anywhere.
+    // writes. Unknown writes disqualify the entire submission immediately.
     struct Item {
         list: usize,
         step_idx: usize,
@@ -9758,7 +9760,8 @@ fn plan_card_order(runs: &[&HostList]) {
                 Step::Exact(shadow, address, len, _) => item(3, *address, *len, 0, Arc::as_ptr(shadow) as usize),
                 &Step::HostRead(src, len, _) => item(3, src, len, 0, 0),
                 Step::GpuWrite(shadow, address, len) => item(4, *address, *len, 0, Arc::as_ptr(shadow) as usize),
-                Step::Run(_) | Step::CopyMem(..) => item(5, 0, 0, 0, 0),
+                // These can write anywhere. The whole submission must settle.
+                Step::Run(_) | Step::CopyMem(..) => return,
                 Step::Host(_) => continue,
             });
         }
@@ -9774,11 +9777,6 @@ fn plan_card_order(runs: &[&HostList]) {
     let shaders_write = |copy: usize, before_list: usize, from: usize, to: usize| {
         gpu_writes.get(&copy).is_some_and(|w| w.iter().any(|&(l, a, b)| l < before_list && a < to && from < b))
     };
-    // A step that may write title memory anywhere settles the submission
-    // whatever is planned.
-    if items.iter().any(|t| t.kind == 5) {
-        return;
-    }
     if fill_late() {
         let met = items.iter().filter(|t| t.kind == 1 && any_written(t.from, t.to)).count();
         FILL_LATE[3].fetch_add(met as u64, Ordering::Relaxed);
@@ -15833,12 +15831,8 @@ impl Host {
         // graphics prelude lists (`object_send`, `mips_send`, `texture_drain`)
         // into `gfx_batch` and flushes them in one WDDM batch (or prepends
         // directly onto `lists` in `send_groups`).
-        let mut gfx_batch: Vec<Option<ID3D12CommandList>> = Vec::new();
-        let mut pending_mips_sent: Vec<u64> = Vec::new();
-        let mut lists = Vec::with_capacity(2 * runs.len() + 1);
-        let mut firsts = Vec::with_capacity(runs.len());
-        let mut groups_of = Vec::with_capacity(runs.len());
-        self.object_send(this_submission, &mut gfx_batch);
+        let mut scratch = SubmitScratch::take(runs.len());
+        self.object_send(this_submission, &mut scratch.gfx_batch);
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
@@ -15862,16 +15856,16 @@ impl Host {
         let mut noted = PreludeNotes::default();
         // Where groups of `lists` end ([`Host::send_groups`]), and per run
         // the group its list is in.
-        let mut ends: Vec<usize> = Vec::new();
         let mut budget_primes: Vec<&HostList> = Vec::new();
         let mut signalled_work = Vec::new();
         let mut t4_packets = Vec::new();
         let mut uber_card_writes = Vec::new();
         self.prepare_submission_lists(
             runs, stages, &mut batch, &mut settled, this_submission, queue, own, late,
-            &mut lists, &mut noted, &mut firsts, &mut ends, &mut groups_of, &mut budget_primes,
+            &mut scratch, &mut noted, &mut budget_primes,
             &mut signalled_work, &mut t4_packets, &mut uber_card_writes,
         );
+        let SubmitScratch { lists, firsts, ends, groups_of, pending_mips_sent, gfx_batch, sent_objects, .. } = &mut scratch;
         let runs_end = lists.len();
         // Copies of the textures the title reads by raw address
         // (`crate::copyback`), behind the lists that wrote them; every
@@ -15893,7 +15887,7 @@ impl Host {
             self.settle(&mut submitted, WHY_MOST);
             settled += settling.elapsed();
         }
-        self.send_submission_textures(stages, this_submission, late, queue, &mut gfx_batch, &mut pending_mips_sent);
+        self.send_submission_textures(stages, this_submission, late, queue, gfx_batch, pending_mips_sent);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
         // the check's sweep, once a frame.
@@ -15904,8 +15898,7 @@ impl Host {
         // console's GPU reads them when the list runs.
         // Each object goes up once a submission however many of its lists used it: every
         // upload lands ahead of all of them and reads the same title memory.
-        let mut sent_objects = std::collections::HashSet::new();
-        Self::send_open_buffer_objects(runs, &mut sent_objects);
+        Self::send_open_buffer_objects(runs, sent_objects);
         self.send_submission_buffers(stages, this_submission, queue);
         stages.to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
@@ -15913,7 +15906,7 @@ impl Host {
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
         }
-        let compaction = self.record_submission_compaction(queue, this_submission, &mut lists);
+        let compaction = self.record_submission_compaction(queue, this_submission, lists);
         let defer_sends_signal = if late && queue == crate::queues::GRAPHICS && !gfx_batch.is_empty() {
             self.sends_made.swap(false, Ordering::Relaxed)
         } else {
@@ -15963,15 +15956,15 @@ impl Host {
         if late {
             stages.to(crate::submitzones::Place::Execute);
             let signalled = self.send_late_submission(
-                submitted, runs, queue, own, &mut lists, &mut gfx_batch, &mut ends,
-                &firsts, runs_end, &t4_packets, touch.as_ref(), card.as_ref(), compaction.is_some(),
+                submitted, runs, queue, own, lists, gfx_batch, ends,
+                firsts, runs_end, &t4_packets, touch.as_ref(), card.as_ref(), compaction.is_some(),
                 defer_sends_signal && crate::queues::split_async_prelude(),
             );
             self.card_sent(queue);
             stages.to(crate::submitzones::Place::After);
             let (marks, fence, t4_fence) = match signalled {
                 Ok((marks, fence, split, t4_fence)) => {
-                    flush_pending_mips_sent(&mut pending_mips_sent, crate::mips::sent);
+                    flush_pending_mips_sent(pending_mips_sent, crate::mips::sent);
                     let (upload_mark, marks) = submission_marks(marks, fence, split);
                     if defer_sends_signal {
                         self.sends_at.store(upload_mark, Ordering::Release);
@@ -15999,7 +15992,7 @@ impl Host {
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs: Vec<(usize, usize)> = Vec::new();
             let mut writes: Vec<(usize, crate::queue::Written, usize, u64)> = Vec::new();
-            Self::collect_flight_writes(runs, &groups_of, &marks, fence, &mut closed, &mut backs, &mut writes);
+            Self::collect_flight_writes(runs, groups_of, &marks, fence, &mut closed, &mut backs, &mut writes);
             SUBMISSION_US[0].fetch_add((prepared - started).saturating_sub(settled).as_micros() as u64, Ordering::Relaxed);
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
@@ -16019,6 +16012,7 @@ impl Host {
                 sent_at: crate::cardzones::sent_at(),
             };
             working(was_working);
+            scratch.recycle();
             return Some((own_lock, sent));
         }
         // Diagnostics: each list on its own, timed (`LARP_GPU_TIMING`).
@@ -16058,6 +16052,7 @@ impl Host {
         stages.to(crate::submitzones::Place::Reap);
         bury(this_submission);
         working(was_working);
+        scratch.recycle();
         None
     }
 
@@ -16074,6 +16069,7 @@ impl Host {
             self.settle(submitted, WHY_RUN);
         }
         batch.refreshes.reuse();
+        batch.ahead_ranges.reuse();
         batch.index.reuse();
         batch.flicker = None;
         BATCH_POOL.with(|b| *b.borrow_mut() = batch);
@@ -16195,7 +16191,7 @@ impl Host {
 
     #[inline(never)]
     fn send_open_buffer_objects(
-        runs: &[&HostList], sent_objects: &mut std::collections::HashSet<*const crate::bufobj::Object>,
+        runs: &[&HostList], sent_objects: &mut FastSet<*const crate::bufobj::Object>,
     ) {
         for l in runs.iter() {
             // Diagnostics: the list's uses of textures against the title's
@@ -16405,37 +16401,31 @@ impl Host {
     fn prepare_submission_lists<'a>(
         &self, runs: &[&'a HostList], stages: &mut slow_submit::Stages, batch: &mut Batch,
         settled: &mut std::time::Duration, this_submission: u64, queue: usize, own: bool, late: bool,
-        lists: &mut Vec<Option<ID3D12CommandList>>, noted: &mut PreludeNotes, firsts: &mut Vec<usize>,
-        ends: &mut Vec<usize>, groups_of: &mut Vec<usize>, budget_primes: &mut Vec<&'a HostList>,
+        scratch: &mut SubmitScratch, noted: &mut PreludeNotes, budget_primes: &mut Vec<&'a HostList>,
         signalled_work: &mut Vec<AfterSignal>, t4_packets: &mut Vec<(usize, usize, std::sync::Arc<crate::t4::Packet>)>,
         uber_card_writes: &mut Vec<(u64, u64)>,
     ) {
-        let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
+        let SubmitScratch { lists, firsts, ends, groups_of, waits, .. } = scratch;
+        PLANNED.with_borrow(|p| submit_scratch::index_waits(p.values(), waits));
+        let mut waiting_ranges = waits.as_slice();
         for (i, list) in runs.iter().enumerate() {
             stages.to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
             // that write their bytes have landed ([`fill_late`]): waited
             // for here, with no list's steps under way.
-            if any_waits {
-                let waits: Vec<(usize, usize)> = PLANNED.with(|p| {
-                    p.borrow().values().filter_map(|v| match v {
-                        &Planned::Wait(l, a, b) if l == i => Some((a, b)),
-                        _ => None,
-                    }).collect()
-                });
-                if !waits.is_empty() {
-                    let met = |line: &Line| waits.iter().any(|&(a, b)| touches(&line.written, a, b));
-                    if met(&line()) {
-                        let waiting = std::time::Instant::now();
-                        {
-                            let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
-                            relay_wait(WHY_READ, |line| !met(line));
-                        }
-                        let waited = waiting.elapsed();
-                        FILL_LATE[1].fetch_add(1, Ordering::Relaxed);
-                        FILL_LATE[2].fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
-                        *settled += waited;
+            let waits = submit_scratch::waits_for(&mut waiting_ranges, i);
+            if !waits.is_empty() {
+                let met = |line: &Line| waits.iter().any(|&(_, a, b)| touches(&line.written, a, b));
+                if met(&line()) {
+                    let waiting = std::time::Instant::now();
+                    {
+                        let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
+                        relay_wait(WHY_READ, |line| !met(line));
                     }
+                    let waited = waiting.elapsed();
+                    FILL_LATE[1].fetch_add(1, Ordering::Relaxed);
+                    FILL_LATE[2].fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
+                    *settled += waited;
                 }
             }
             if crate::uber_guard::enabled() {
@@ -20585,6 +20575,7 @@ static WIDE_REFRESH: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::ato
 #[derive(Default)]
 struct Batch {
     refreshes: Vec<Gathered>,
+    ahead_ranges: Vec<(usize, usize)>,
     flicker: Option<std::sync::Arc<crate::flicker_indirect::Submission>>,
     /// Where each copy (by address) is in `refreshes`: the list that makes
     /// the heap's buffers ready adds some 4,100 copies, and searching them
@@ -20619,23 +20610,19 @@ impl Batch {
     /// The copy's entry, made if it has none.
     fn entry(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> &mut Gathered {
         let key = std::sync::Arc::as_ptr(shadow) as usize;
-        let at = match self.index.get(&key) {
-            Some(&at) => at,
-            None => {
-                self.index.insert(key, self.refreshes.len());
-                self.refreshes.push(Gathered {
-                    shadow: shadow.clone(),
-                    from: usize::MAX,
-                    to: 0,
-                    exact: Vec::new(),
-                    #[cfg(feature = "diagnostics")]
-                    members: Vec::new(),
-                    #[cfg(feature = "diagnostics")]
-                    exact_members: Vec::new(),
-                });
-                self.refreshes.len() - 1
-            }
-        };
+        let at = *self.index.entry(key).or_insert_with(|| {
+            self.refreshes.push(Gathered {
+                shadow: shadow.clone(),
+                from: usize::MAX,
+                to: 0,
+                exact: Vec::new(),
+                #[cfg(feature = "diagnostics")]
+                members: Vec::new(),
+                #[cfg(feature = "diagnostics")]
+                exact_members: Vec::new(),
+            });
+            self.refreshes.len() - 1
+        });
         &mut self.refreshes[at]
     }
 
@@ -20736,6 +20723,10 @@ impl Batch {
     }
 
     fn flush(&mut self) {
+        if self.refreshes.is_empty() {
+            debug_assert!(self.index.is_empty());
+            return;
+        }
         let _zone = larp_tracy::zone!("flush: refreshes");
         self.index.clear();
         let _phase = crate::vmcalls::enter(if self.refreshes.len() >= WIDE_FROM {
@@ -20748,13 +20739,11 @@ impl Batch {
         let ahead = self.refreshes.len() > 1 && !crate::watch::kept();
         if ahead {
             let started = std::time::Instant::now();
-            let ranges: Vec<(usize, usize)> = self
-                .refreshes
-                .iter()
+            self.ahead_ranges.clear();
+            self.ahead_ranges.extend(self.refreshes.iter()
                 .filter(|r| r.from <= r.to && !r.shadow.unwatched())
-                .map(|r| (r.from, r.to))
-                .collect();
-            crate::watch::ask_ahead(&ranges);
+                .map(|r| (r.from, r.to)));
+            crate::watch::ask_ahead(&self.ahead_ranges);
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         if self.refreshes.len() >= WIDE_FROM {

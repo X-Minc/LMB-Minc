@@ -2421,7 +2421,13 @@ impl Slabs {
             }
             return None;
         }
-        if let Some((id, at)) = self.by_id.iter_mut().find_map(|(&id, b)| b.free.take(len).map(|at| (id, at))) {
+        if let Some((id, at)) = self.by_id.iter_mut().find_map(|(&id, b)| {
+            // Total free bytes bound every contiguous run. Preserve first fit among feasible slabs.
+            if b.len.saturating_sub(b.used) < len {
+                return None;
+            }
+            b.free.take(len).map(|at| (id, at))
+        }) {
             return self.lease(pool, id, at, len, len);
         }
         let spare = self.spares.pop()?;
@@ -4883,7 +4889,9 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         return Some(job);
     }
     let mut copies = Vec::new();
-    for i in 0..u64::from(count.min(MOST_GEOMETRIES)) {
+    let count = count.min(MOST_GEOMETRIES);
+    job.geometries.reserve_exact(count.min(256) as usize);
+    for i in 0..u64::from(count) {
         match geometry(at + i * 56, &mut copies) {
             Ok((g, decode, positions, transform, seen)) => {
                 if let Some((source, triangles, swap, ib, indices, header)) = decode {
@@ -4963,19 +4971,30 @@ fn size_job(ready: &Ready, job: &mut Job) {
 
 fn size_job_with(ready: &Ready, job: &mut Job, allow_ptlas: bool) {
     let stand_in = ready.empty_gpu;
-    let mut geometries = job.geometries.clone();
-    for g in job.transforms.iter().map(|t| t.0) {
-        geometries[g].Anonymous.Triangles.Transform3x4 = stand_in;
-    }
-    for g in job.decodes.iter().map(|d| d.0) {
-        geometries[g].Anonymous.Triangles.IndexBuffer = stand_in;
-    }
-    for g in job.positions.iter().map(|p| p.0) {
-        geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
-    }
     let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs_with(job.top, job.flags & !0x20, job.count, &geometries, instances, allow_ptlas);
-    if let Some(info) = host_prebuild(ready, inputs, &geometries) {
+    let size = |geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]| {
+        let inputs = host_inputs_with(job.top, job.flags & !0x20, job.count, geometries, instances, allow_ptlas);
+        host_prebuild(ready, inputs, geometries)
+    };
+    let info = if job.transforms.is_empty() && job.decodes.is_empty() && job.positions.is_empty() {
+        size(&job.geometries)
+    } else {
+        // Only the sizing pass sees stand-in addresses. Never patch the actual job.
+        scratch::with_geometries(|geometries| {
+            geometries.extend_from_slice(&job.geometries);
+            for g in job.transforms.iter().map(|t| t.0) {
+                geometries[g].Anonymous.Triangles.Transform3x4 = stand_in;
+            }
+            for g in job.decodes.iter().map(|d| d.0) {
+                geometries[g].Anonymous.Triangles.IndexBuffer = stand_in;
+            }
+            for g in job.positions.iter().map(|p| p.0) {
+                geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
+            }
+            size(geometries)
+        })
+    };
+    if let Some(info) = info {
         job.info = info;
     } else {
         mark_job_early_refused(job);
@@ -5289,16 +5308,23 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
     }
     let stand_in = ready.empty_gpu;
     let sized = header(inputs).and_then(|h| {
-        let mut geometries = Vec::new();
-        if !h.top {
-            for i in 0..u64::from(h.count.min(MOST_GEOMETRIES)) {
+        let size = |geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]| {
+            let instances = if h.top && h.count > 0 { stand_in } else { 0 };
+            let inputs = host_inputs(h.top, h.flags, h.count, geometries, instances);
+            let info = host_prebuild(ready, inputs, geometries).unwrap_or_default();
+            (h.top, h.top.then_some(h.count), info)
+        };
+        if h.top {
+            return Ok(size(&[]));
+        }
+        scratch::with_geometries(|geometries| {
+            let count = h.count.min(MOST_GEOMETRIES);
+            geometries.reserve(count.min(256) as usize);
+            for i in 0..u64::from(count) {
                 geometries.push(describe(h.descs + i * 56, stand_in)?.desc);
             }
-        }
-        let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
-        let info = host_prebuild(ready, inputs, &geometries).unwrap_or_default();
-        Ok((h.top, h.top.then_some(h.count), info))
+            Ok(size(geometries))
+        })
     });
     match sized {
         Ok((top, top_count, info)) => {
@@ -5958,18 +5984,18 @@ fn reserve_job_size_slots(jobs: &[Job], pre_refused: &[bool]) -> (Vec<Option<u32
     // A qword of the call's post-build buffer reserved per job identity ([`plan_size_slots`])
     // so a job whose state changes before recording can never steal another job's slot.
     let (job_size_slots, sized) = {
-        let m = map_read();
-        let needs_slot: Vec<bool> = (0..jobs.len())
-            .map(|i| {
-                !pre_refused[i]
-                    && takes_size(
-                        jobs[i].flags,
-                        standing(m.as_ref(), jobs, i).map(|s| s.compactable),
-                        !jobs[i].posts.is_empty(),
-                    )
-            })
-            .collect();
-        plan_size_slots(&needs_slot)
+        let mut snapshot = None;
+        plan_size_slots(jobs.iter().enumerate().map(|(i, job)| {
+            if pre_refused[i] || job.flags & ALLOW_COMPACTION == 0 {
+                return false;
+            }
+            // Only an unrequested update depends on the compactability of the old BLAS.
+            if !job.posts.is_empty() || job.flags & 0x20 == 0 {
+                return true;
+            }
+            let m = snapshot.get_or_insert_with(map_read);
+            standing(m.as_ref(), jobs, i).is_none_or(|s| s.compactable)
+        }))
     };
     let post = (sized > 0).then(|| post_build(u64::from(sized))).flatten();
     (job_size_slots, post)
@@ -6211,7 +6237,7 @@ fn prevalidate_rt_builds(jobs: &mut [Job], pre_refused: &mut [bool], pre_evicted
         if pre_refused[k] || jobs[k].top {
             continue;
         }
-        let Some(block) = jobs[k].block.clone() else {
+        let Some(block) = jobs[k].block.as_ref() else {
             continue;
         };
         let dest = jobs[k].dest;
@@ -6238,7 +6264,7 @@ fn prevalidate_rt_builds(jobs: &mut [Job], pre_refused: &mut [bool], pre_evicted
             }
             continue;
         }
-        let title_range = Some(verified_title_range(dest, &block));
+        let title_range = Some(verified_title_range(dest, block));
         let write_bytes = jobs[k].info.ResultDataMaxSizeInBytes;
         let spanned = jobs[k].span.as_ref().map(|s| s.1);
         let bounds_err = check_build_bounds(dest, write_bytes, spanned, title_range).err();
@@ -8235,10 +8261,10 @@ fn takes_size(flags: u32, standing: Option<bool>, asked: bool) -> bool {
 
 /// Assigns one post-build compacted-size slot per job that requested one so a later state
 /// change on another job can never steal an existing job's slot.
-fn plan_size_slots(needs_slot: &[bool]) -> (Vec<Option<u32>>, u32) {
+fn plan_size_slots(needs_slot: impl ExactSizeIterator<Item = bool>) -> (Vec<Option<u32>>, u32) {
     let mut slots = Vec::with_capacity(needs_slot.len());
     let mut next = 0u32;
-    for &need in needs_slot {
+    for need in needs_slot {
         if need {
             slots.push(Some(next));
             next += 1;
@@ -10797,7 +10823,7 @@ mod live_parts_tests {
     fn refused_blas_propagates_only_to_snapshot_dependent_tlas_by_job_index() {
         use super::{Slots, live_table_contains_any, plan_size_slots, strip_dependent_tlas_builds_by_index};
 
-        let (slots, total) = plan_size_slots(&[true, false, true, false, true]);
+        let (slots, total) = plan_size_slots([true, false, true, false, true].into_iter());
         assert_eq!(total, 3);
         assert_eq!(slots, vec![Some(0), None, Some(1), None, Some(2)]);
 
