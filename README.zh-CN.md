@@ -4,15 +4,15 @@
 
 LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，让你在支持 Direct3D 12 的 Windows x64 系统上运行 Xbox Series（GDK）游戏。请自行准备游戏文件。
 
-· [检查 Beer RR](#beer-rr-修复) · [界面语言](#界面语言) · [画质预设](#画质预设) · [光照与渲染](#光照与渲染)
+[检查 Beer RR](#beer-rr-修复) · [界面语言](#界面语言) · [画质预设](#画质预设) · [光照与渲染](#光照与渲染)
 
 ## 快速开始
 
-1. ?[???](https://github.com/X-Minc/LMB-Minc/releases)?????? Win64 ZIP???[????](BUILD.md)???????? ZIP ?????????
+1. 从[发布页](https://github.com/X-Minc/LMB-Minc/releases)下载已发布的 Win64 ZIP，或按[构建指南](BUILD.md)构建当前源码。将 ZIP 完整解压到新目录。
 2. 双击 `start-portable.cmd`。脚本会在安装目录中创建 `appdata` 文件夹，存放便携版应用数据。
 3. 进入启动器后可直接调整设置。准备好游戏文件后，点 **开始游戏** 下方的 **添加游戏目录**。首次安装时，性能悬浮窗和详细诊断默认关闭。
 
-?????? PowerShell ? `Get-FileHash -Algorithm SHA256` ?? ZIP ???????? Release ??? SHA-256 ???????
+如需校验下载，在 PowerShell 中用 `Get-FileHash -Algorithm SHA256` 计算 ZIP 的哈希值，再与同一 Release 提供的 SHA-256 校验文件核对。
 
 ### 从 1.0.0、1.1.0 或 1.1.0 Hotfix 升级
 
