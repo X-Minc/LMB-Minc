@@ -264,6 +264,9 @@ registry! {
         HdrPaperWhite, "display", "hdr_paper_white", "HDR paper white", Live, UserPersonal, int(80, 500, 1, "nits"), "203", Engine("LARP_HDR_PAPER_WHITE");
         HdrBrightness, "display", "hdr_brightness", "HDR brightness", Live, UserPersonal, floats(&[0.25, 0.5, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0, 1.05, 1.10, 1.15, 1.20, 1.25, 1.30, 1.35, 1.40, 1.45, 1.50, 1.55, 1.60, 1.65, 1.70, 1.75, 1.80, 1.85, 1.90, 1.95, 2.0, 2.5, 3.0, 4.0]), "1", Engine("LARP_HDR_BRIGHTNESS");
     }
+    Controls / Standard / LauncherOnly {
+        PadBackend, "graphics", "minc_pad_backend", "Controller backend", Restart, UserPersonal, choices!("auto", "sdl", "prefer", "xinput"), "auto", Backend::LauncherOnly;
+    }
     Controls / Standard / Both {
         KbmEnabled, "controls", "kbm_enabled", "Keyboard and mouse", Live, UserPersonal, Kind::Bool, "on", Engine("LARP_CONTROLS");
         KeyboardDriving, "controls", "keyboard_driving", "Keyboard driving", Live, UserPersonal, Kind::Bool, "off", Engine("keyboard_driving");
@@ -313,6 +316,7 @@ registry! {
         WaterDisturberOrder, "graphics", "water_disturber_order", "Water disturber order", Restart, Quality, Kind::Bool, "on", Engine("LARP_WATER_DISTURBER_ORDER");
     }
     PreLaunch / Standard / LauncherOnly {
+        MenuNativeFps, "graphics", "minc_menu_native_fps", "Map and pause menu FPS", Restart, UserPersonal, choices!("off", "on"), "on", Backend::LauncherOnly;
         Console, "meta", "console", "Console base profile", Restart, Quality, choices!("series-x", "series-s"), "series-x", Backend::LauncherOnly;
         Monitor, "display", "monitor", "Monitor", Restart, UserPersonal, Kind::Text, "primary", Backend::LauncherOnly;
         Movies, "graphics", "movies", "Startup movies", Restart, UserPersonal, choices!("intro", "all", "off"), "intro", Backend::LauncherOnly;

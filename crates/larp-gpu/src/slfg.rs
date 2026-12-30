@@ -1407,7 +1407,7 @@ pub fn set_menu_fg_pause_enabled_override(enabled: Option<bool>) {
 
 #[inline]
 pub fn menu_fg_pause_active() -> bool {
-    MENU_FG_PAUSE.load(Acquire) && menu_fg_pause_enabled()
+    (MENU_FG_PAUSE.load(Acquire) || crate::frame::world_map()) && menu_fg_pause_enabled()
 }
 
 #[inline]

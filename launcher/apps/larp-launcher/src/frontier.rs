@@ -1955,6 +1955,9 @@ pub fn v07_env(root: &Path, cfg: &LmbConfig, host: &Host) -> Result<(Map<String>
     if matches!(memory, "conservative" | "balanced" | "performance" | "off") {
         out.insert("LARP_ADAPTIVE_MEMORY".into(), memory.into());
     }
+    if matches!(cfg.graphics.minc_pad_backend.as_str(), "sdl" | "prefer" | "xinput") { out.insert("LARP_PAD_BACKEND".into(), cfg.graphics.minc_pad_backend.clone()); }
+    if matches!(cfg.graphics.minc_pad_trace.as_str(), "on") { out.insert("LARP_PAD_TRACE".into(), "1".into()); }
+    if cfg.graphics.minc_menu_native_fps == "off" { out.insert("LARP_MENU_NATIVE_FPS".into(), "0".into()); }
     pipeline::bootstrap_mfg_unlocker(root, cfg, &host.gpu, &effective, &mut out);
     for (key, value) in &cfg.overrides {
         let key = key.trim().to_ascii_uppercase();
@@ -4172,5 +4175,29 @@ fn adaptive_memory_launch_and_override() -> Result<()> {
     }
     cfg.overrides.insert("LARP_ADAPTIVE_MEMORY".into(), "off".into());
     assert_eq!(v07_env(dir.path(), &cfg, &Host::default())?.0["LARP_ADAPTIVE_MEMORY"], "off");
+    Ok(())
+}
+
+#[test]
+fn map_and_controller_roundtrip_and_priority() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = LmbConfig::default();
+    let switches = [
+        ("minc_pad_backend", "xinput", "LARP_PAD_BACKEND", "xinput"),
+        ("minc_pad_trace", "on", "LARP_PAD_TRACE", "1"),
+        ("minc_menu_native_fps", "off", "LARP_MENU_NATIVE_FPS", "0"),
+    ];
+    let initial = v07_env(dir.path(), &cfg, &Host::default())?.0;
+    for (key, value, variable, _) in switches {
+        assert!(!initial.contains_key(variable));
+        cfg.edit_document(|doc| doc.set("graphics", key, value));
+    }
+    let mut saved = LmbConfig::parse(&cfg.serialize())?;
+    let vars = v07_env(dir.path(), &saved, &Host::default())?.0;
+    for (_, _, variable, wanted) in switches {
+        assert_eq!(vars.get(variable).map(String::as_str), Some(wanted), "{variable}");
+    }
+    saved.overrides.insert("LARP_MENU_NATIVE_FPS".into(), "1".into());
+    assert_eq!(v07_env(dir.path(), &saved, &Host::default())?.0["LARP_MENU_NATIVE_FPS"], "1");
     Ok(())
 }

@@ -22039,11 +22039,13 @@ type PresentPlane<'a> = (&'a crate::resource::HostTexture, DXGI_FORMAT, u32, u32
 
 impl Drop for Presenter {
     fn drop(&mut self) {
+        self.menu_rate.clear();
         crate::mv_flicker::flush_shutdown();
     }
 }
 
 struct Presenter {
+    menu_rate: crate::frame::menu::Tracker,
     swap_chain: IDXGISwapChain3,
     /// Dedicated present queue bound to THIS swap chain instance (`None` when
     /// owned by `GRAPHICS` or a Streamline / Skodar / XeSS proxy).
@@ -24142,6 +24144,7 @@ mod meter_tests {
 impl Host {
     #[inline(never)]
     fn resize_presenter(&self, p: &mut Presenter, width: u32, height: u32, format: DXGI_FORMAT, frame: u64) -> Option<()> {
+        p.menu_rate.clear();
         // Presents sent ahead hold back buffers until they have run.
         settle_now(WHY_SYNC);
         if !drained(crate::dlssfg::before_resize(self, p.present_queue.as_deref(), false), frame, Some((width, height))) {
@@ -24288,7 +24291,7 @@ impl Host {
         if streamline || xefg {
             crate::dlssfg::flush_carried(self, &p.swap_chain);
         }
-        if !streamline
+        let native_present = !streamline
             && !xefg
             && crate::dlssfg::present(
                 self,
@@ -24302,8 +24305,8 @@ impl Host {
                 shots.now,
                 (shots.bundle_gen, shots.bundle_slot),
                 frame,
-            )
-        {
+            );
+        let result = if native_present {
             if crate::mini_pix::active() {
                 let render_wh = crate::dlss::live_sizes().map_or([own.0, own.1], |(r, _)| r);
                 let backend = crate::dlssfg::running().map_or_else(|| "dlssfg".to_owned(), |g| g.name().to_owned());
@@ -24320,9 +24323,16 @@ impl Host {
             crate::mini_pix::poll_auto_dump();
             present_vblanks(p.hwnd, true, explicit_sync_interval());
             p.meter.frame(p.hwnd);
-            return Some(false);
+            Some(false)
+        } else {
+            self.present_plain(p, shown, &over, frame, (whole, shots), (streamline, xefg))
+        };
+        if result.is_some() {
+            p.menu_rate.presented(p.hwnd.0 as usize, streamline, xefg);
+        } else {
+            p.menu_rate.clear();
         }
-        self.present_plain(p, shown, &over, frame, (whole, shots), (streamline, xefg))
+        result
     }
 
     #[inline(never)]
@@ -24879,6 +24889,7 @@ impl Host {
             );
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
+                menu_rate: Default::default(),
                 swap_chain,
                 present_queue,
                 width,

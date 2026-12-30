@@ -1,4 +1,4 @@
-# LMB-Minc 1.1.0
+# LMB-Minc 1.1.0 Hotfix · MapPad
 
 [English](README.md) · **简体中文** · [更新记录](CHANGELOG.md) · [源码构建](BUILD.md)
 
@@ -6,13 +6,19 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 **1.1.0 新功能** · [切换启动器和 F10 语言](#界面语言) · [保存画质预设](#画质预设) · [调节灯光和曝光](#光照与渲染)
 
+本地版基于 1.1.0 Hotfix，移植了 1.2.0 的地图与暂停菜单提帧、手柄输入和启动器手柄操作。游戏渲染与资源调度沿用 Hotfix。
+
+- 「启动选项 → 地图与暂停菜单提帧」默认开启。手动限帧且插帧暂停时，菜单可临时提升到此前的输出目标，最高不超过显示器刷新率。基础 30 FPS 搭配 2 倍插帧时，菜单目标最高 60 FPS。返回游戏后恢复原限帧。
+- 「控制 → 手柄输入后端」默认自动。还可选仅 SDL、优先 XInput 或仅 XInput。使用 BetterJoy 时可选优先 XInput，虚拟手柄断开后自动回到 SDL。修改后重新启动游戏。
+- 在「工具 → 性能诊断」中可以临时开启「手柄按键诊断」。该选项记录按键状态变化及地图状态，默认关闭。
+
 ## 快速开始
 
-1. 下载 [LMB-Minc-1.1.0-Win64.zip](https://github.com/X-Minc/LMB-Minc/releases/download/v1.1.0/LMB-Minc-1.1.0-Win64.zip)，完整解压到新目录。
+1. 将 LMB-Minc-1.1.0-Hotfix-MapPad-Win64.zip 完整解压到新目录。
 2. 双击 `start-portable.cmd`。脚本会在安装目录中创建 `appdata` 文件夹，存放便携版应用数据。
 3. 在启动器中选择游戏目录，确认画质设置后启动游戏。首次安装时，性能悬浮窗和详细诊断默认关闭。
 
-如需校验下载，在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.1.0-Win64.zip -Algorithm SHA256`，将结果与 [SHA-256 校验文件](https://github.com/X-Minc/LMB-Minc/releases/download/v1.1.0/LMB-Minc-1.1.0-Win64.zip.sha256) 核对。
+使用 PowerShell 运行 `Get-FileHash .\LMB-Minc-1.1.0-Hotfix-MapPad-Win64.zip -Algorithm SHA256`，与同目录的 .sha256 文件核对。
 
 ### 从 1.0.0 升级
 

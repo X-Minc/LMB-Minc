@@ -457,18 +457,21 @@ fn v9_diagnostics_controls_save_and_export() -> Result<()> {
     }
     frame(&mut a)?;
     assert!(tab_active(&a, 8));
-    assert_eq!(diagnostic_flags(&a.cfg), [false; 4]);
-    for id in [DIAG_FIRST, DIAG_FIRST + 1, DIAG_FIRST + 2, DIAG_LAST, DIAG_ALL, DIAG_NONE, LOGS, DIAG_EXPORT] {
+    assert_eq!(diagnostic_flags(&a.cfg), [false; 5]);
+    for id in [DIAG_FIRST, DIAG_FIRST + 1, DIAG_FIRST + 2, DIAG_FIRST + 3, DIAG_LAST, DIAG_ALL, DIAG_NONE, LOGS, DIAG_EXPORT] {
         assert!(!parts(&a, id).is_empty(), "missing diagnostics control {id}");
     }
     click(&mut a, DIAG_FIRST + 1)?;
-    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false, true, false, false]);
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false, true, false, false, false]);
+    frame(&mut a)?;
+    click(&mut a, DIAG_LAST)?;
+    assert_eq!(saved(&a)?.graphics.minc_pad_trace, "on");
     frame(&mut a)?;
     click(&mut a, DIAG_ALL)?;
-    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [true; 4]);
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [true; 5]);
     frame(&mut a)?;
     click(&mut a, DIAG_NONE)?;
-    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false; 4]);
+    assert_eq!(diagnostic_flags(&store::load_lmb(root)?), [false; 5]);
     frame(&mut a)?;
     click(&mut a, BACK)?;
     assert_eq!(a.page, Page::Tools);
@@ -3051,5 +3054,33 @@ fn large_pages_ui_renders_active_button_and_post_uac_states() -> Result<()> {
             "GrantedRebootAndRunAsAdmin must replace button with non-looping admin notice on {page:?}"
         );
     }
+    Ok(())
+}
+
+
+#[test]
+fn hotfix_map_and_controller_rows_are_visible_and_persist() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = app(d.path())?;
+    assert_eq!(a.launcher_backend(), Some("auto"));
+    for (page, name) in [(Page::Controls, "minc_pad_backend"), (Page::PreLaunch, "minc_menu_native_fps")] {
+        a.goto(page);
+        a.until = 0.;
+        show(&mut a, name)?;
+        assert!(!parts(&a, row_id(name)).is_empty(), "missing {name}");
+    }
+    for backend in ["prefer", "sdl", "xinput", "auto"] {
+        a.save_now("Controller backend", |cfg| {
+            ROWS[key("minc_pad_backend")].set(cfg, backend);
+            ROWS[key("minc_menu_native_fps")].set(cfg, "off");
+            Ok(())
+        })?;
+        let cfg = saved(&a)?;
+        assert_eq!(cfg.graphics.minc_pad_backend, backend);
+        assert_eq!(cfg.graphics.minc_menu_native_fps, "off");
+        assert_eq!(a.launcher_backend(), Some(backend));
+    }
+    a.game_running = true;
+    assert!(a.launcher_backend().is_none());
     Ok(())
 }

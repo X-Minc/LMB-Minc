@@ -37,6 +37,7 @@ mod achievements_view;
 mod beer_rr;
 #[cfg(windows)]
 mod desktop;
+pub(crate) mod controllers;
 mod launching;
 mod legacy_cache;
 mod mods_view;
@@ -212,13 +213,14 @@ fn adjust_light(cfg: &mut LmbConfig, id: u32) {
 
 const DIAG_PAGE: u32 = 2061;
 const DIAG_FIRST: u32 = 2062;
-const DIAG_LAST: u32 = 2065;
-const DIAG_ALL: u32 = 2066;
-const DIAG_NONE: u32 = 2067;
-const DIAG_EXPORT: u32 = 2068;
+const DIAG_LAST: u32 = 2066;
+const DIAG_ALL: u32 = 2067;
+const DIAG_NONE: u32 = 2068;
+const DIAG_EXPORT: u32 = 2069;
 
-fn diagnostic_flags(cfg: &LmbConfig) -> [bool; 4] {
-    frontier::DIAGNOSTIC_KEYS.map(|key| cfg.overrides.get(key).is_some_and(|v| v == "1"))
+fn diagnostic_flags(cfg: &LmbConfig) -> [bool; 5] {
+    let [perf, nr, reset, queues] = frontier::DIAGNOSTIC_KEYS.map(|key| cfg.overrides.get(key).is_some_and(|v| v == "1"));
+    [perf, nr, reset, queues, cfg.graphics.minc_pad_trace == "on"]
 }
 
 // Read only the end of the log, even after long sessions. Ignore incomplete writes.
@@ -255,7 +257,7 @@ fn export_diagnostics(root: &Path) -> Result<PathBuf> {
     let mut reader = BufReader::new(input);
     while reader.read_until(b'\n', &mut line)? > 0 {
         let text = String::from_utf8_lossy(&line);
-        if ["V9 perf ", "V9 dlss5 ", "V9 queues ", "V9 reset sample", "V9 reset trace armed"]
+        if ["pad buttons ", "controller route ", "controller input policy ", "controller backend changed ", "V9 perf ", "V9 dlss5 ", "V9 queues ", "V9 reset sample", "V9 reset trace armed"]
             .iter().any(|tag| text.contains(tag)) {
             found = true;
             archive.write_all(&line)?;
@@ -463,6 +465,8 @@ pub struct AppState {
     settings: LmbDoc,
     settings_fingerprint: String,
     pipeline: EffectivePipeline,
+    pad_status: Vec<String>,
+    pub(crate) launcher_pad: String,
     presets: Vec<Preset>,
     preset_open: bool,
     open_choice: Option<usize>,
@@ -626,6 +630,10 @@ impl AppState {
         self.developer_mode = developer_mode();
     }
 
+    pub(crate) fn launcher_backend(&self) -> Option<&str> {
+        (!self.game_running && self.launch.is_none()).then_some(&self.cfg.graphics.minc_pad_backend)
+    }
+
     pub fn open(root: &Path, art: PathBuf, smoke: bool) -> Result<Self> {
         Self::open_with(root, art, smoke, Arc::new(updater::WinHttpClient))
     }
@@ -671,6 +679,8 @@ impl AppState {
         let cfg = LmbConfig::default();
         let pipeline = frontier::effective_pipeline(&root, &cfg, &hw);
         let mut s = Self {
+            pad_status: controllers::status(&root),
+            launcher_pad: String::new(),
             local_app_data: if smoke {
                 Some(root.join("fixture-local"))
             } else {
@@ -1241,6 +1251,7 @@ impl AppState {
         self.accept_reloaded_config(loaded);
     }
     fn reload_after_game(&mut self) {
+        self.pad_status = controllers::status(&self.root);
         let loaded = store::reload_after_game(&self.root).or_else(|_| store::load_lmb(&self.root));
         self.accept_reloaded_config(loaded);
     }
@@ -3511,6 +3522,7 @@ impl AppState {
                         DIAG_NONE => flags.fill(false),
                         _ => flags[(id - DIAG_FIRST) as usize] ^= true,
                     }
+                    cfg.graphics.minc_pad_trace = if flags[4] { "on" } else { "off" }.into();
                     for (key, on) in frontier::DIAGNOSTIC_KEYS.into_iter().zip(flags) {
                         if on {
                             cfg.overrides.insert(key.into(), "1".into());

@@ -1,4 +1,4 @@
-# Building LMB-Minc 1.1.0
+# Building LMB-Minc 1.1.0 Hotfix · MapPad
 
 [简体中文](#源码构建) · [User guide](README.md)
 
@@ -47,18 +47,18 @@ For an existing Visual Studio installation, use Visual Studio Installer to add M
 
 ## Get the source
 
-Use the release tag for the original 1.1.0 source. To package the latest documentation, run the build from the checkout containing this guide instead.
+Use the root of this local checkout. The Hotfix tag alone does not include the map and controller backport. Confirm the source revision before packaging.
 
 ```powershell
-git clone --single-branch --branch v1.1.0 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.0
-Set-Location LMB-Minc-1.1.0
+git branch --show-current
+git rev-parse HEAD
 ```
 
-To compile only the engines and launcher, run `node packaging/minc/build.cjs --build-only`. Outputs go under `target/programs/1.1.0/`. For a complete portable ZIP, continue below.
+To compile only the engines and launcher, run `node packaging/minc/build.cjs --build-only`. Outputs go under `target/programs/1.1.0-hotfix-map-pad/`. For a complete portable ZIP, continue below.
 
 ## Prepare runtime files and models
 
-The builder verifies files against the [runtime manifest](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/packaging/minc/runtime.json). Supply both models under licenses that allow your use. The builder does not download them.
+The builder verifies files against the [runtime manifest](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix/packaging/minc/runtime.json). Supply both models under licenses that allow your use. The builder does not download them.
 
 ```text
 target/runtime-input/
@@ -84,7 +84,7 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-The first command prepares and verifies runtime files. The second verifies again, builds the x86-64-v3 and Zen 5 engines and the launcher, creates the ZIP and checks every extracted file. Find the archive, both READMEs, the changelog, the build guide, feature notes and SHA-256 checksum in the new subdirectory under `target/dist/1.1.0/`.
+The first command prepares and verifies runtime files. The second verifies again, builds the x86-64-v3 and Zen 5 engines and the launcher, creates the ZIP and checks every extracted file. Find the archive, both READMEs, the changelog, the build guide, feature notes and SHA-256 checksum in the new subdirectory under `target/dist/1.1.0-hotfix-map-pad/`.
 
 - `--no-upstream` prevents automatic downloads of the upstream release.
 - `--offline` disables runtime downloads and uses Cargo's `--frozen` mode. Prepare the toolchain, dependency cache and runtime files first.
@@ -99,18 +99,18 @@ Before publishing, check the commit IDs, local changes and redistribution rights
 
 ### 获取源码
 
-以下命令检出 1.1.0 发布时的源码。要包含更新后的文档，请直接在含本指南的源码目录中构建。
+在本地移植分支的仓库根目录执行下列命令，核对源码版本。原始 Hotfix 标签不包含本次移植。
 
 ```powershell
-git clone --single-branch --branch v1.1.0 https://github.com/X-Minc/LMB-Minc.git LMB-Minc-1.1.0
-Set-Location LMB-Minc-1.1.0
+git branch --show-current
+git rev-parse HEAD
 ```
 
-只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/1.1.0/`。制作完整便携包请继续以下步骤。
+只需要编译引擎和启动器时，执行 `node packaging/minc/build.cjs --build-only`，产物位于 `target/programs/1.1.0-hotfix-map-pad/`。制作完整便携包请继续以下步骤。
 
 ### 准备运行库和模型
 
-打包脚本按[运行库清单](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/packaging/minc/runtime.json)校验文件。请自行准备有权使用的两份模型，放入以下位置。脚本不会下载模型。
+打包脚本按[运行库清单](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix/packaging/minc/runtime.json)校验文件。请自行准备有权使用的两份模型，放入以下位置。脚本不会下载模型。
 
 ```text
 target/runtime-input/
@@ -136,7 +136,7 @@ node packaging/minc/build.cjs --prepare
 node packaging/minc/build.cjs
 ```
 
-第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、中英文 README、更新记录、构建指南、特性说明和 SHA-256 校验文件位于 `target/dist/1.1.0/` 下本次构建的子目录。
+第一条命令仅准备并校验运行库。第二条命令会再次校验，编译 x86-64-v3 和 Zen 5 两套引擎及图形启动器，生成 ZIP 并解压复核。发布包、中英文 README、更新记录、构建指南、特性说明和 SHA-256 校验文件位于 `target/dist/1.1.0-hotfix-map-pad/` 下本次构建的子目录。
 
 - `--no-upstream` 禁止自动下载上游发布包。
 - `--offline` 禁止下载运行库，并使用 Cargo 的 `--frozen` 模式。请提前准备工具链、依赖缓存和运行库。

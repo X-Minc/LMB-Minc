@@ -1,4 +1,4 @@
-# LMB-Minc 1.1.0
+# LMB-Minc 1.1.0 Hotfix · MapPad
 
 **English** · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [Build from source](BUILD.md)
 
@@ -6,13 +6,19 @@ LMB-Minc runs Xbox Series (GDK) games on Windows x64 with Direct3D 12. It is bas
 
 **New in 1.1.0** · [Switch the launcher and F10 language](#language) · [Save graphics presets](#graphics-presets) · [Adjust light streaks and exposure](#lighting-and-rendering)
 
+This local build brings map and pause menu frame pacing, gamepad routing and launcher navigation from 1.2.0 to 1.1.0 Hotfix. It retains the Hotfix renderer and resource scheduling.
+
+- Under Pre-Launch, Map and pause menu FPS is enabled by default. With a manual cap and paused frame generation, menus can use the prior output target up to the display refresh rate. A 30 FPS cap with 2× generation can target 60 FPS. Gameplay restores the original cap.
+- Controls includes Auto, SDL only, Prefer XInput and XInput only. With BetterJoy, Prefer XInput switches back to SDL if the virtual pad disconnects. Restart the game after changing the selection.
+- Controller button diagnostics under Tools records button changes and map state. It is off by default.
+
 ## Quick start
 
-1. Download [LMB-Minc-1.1.0-Win64.zip](https://github.com/X-Minc/LMB-Minc/releases/download/v1.1.0/LMB-Minc-1.1.0-Win64.zip) and extract the entire archive to a new folder.
+1. Extract LMB-Minc-1.1.0-Hotfix-MapPad-Win64.zip to a new folder.
 2. Run `start-portable.cmd`. It creates an `appdata` folder in the installation directory.
 3. Select your game folder in the launcher, review the graphics settings and start the game. The performance HUD and detailed diagnostics are off by default.
 
-To verify the download, run `Get-FileHash .\LMB-Minc-1.1.0-Win64.zip -Algorithm SHA256` in PowerShell and compare the result with the [checksum](https://github.com/X-Minc/LMB-Minc/releases/download/v1.1.0/LMB-Minc-1.1.0-Win64.zip.sha256).
+Use `Get-FileHash .\LMB-Minc-1.1.0-Hotfix-MapPad-Win64.zip -Algorithm SHA256` and compare with the adjacent .sha256 file.
 
 ### Upgrading from 1.0.0
 

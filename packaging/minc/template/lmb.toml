@@ -1,3 +1,8 @@
+[graphics]
+minc_menu_native_fps = "on"
+minc_pad_backend = "auto"
+minc_pad_trace = "off"
+
 [ui]
 perf_overlay = "off"
 

@@ -506,6 +506,12 @@ pub fn set_pause_state(pause: GamePauseState) {
     PAUSE_STATE.store(encoded, Ordering::Release);
 }
 
+/// Published by game input even without a remote session. Do not infer a
+/// pause from missing 3D frames (loading and cutscenes can also lack them).
+pub(crate) fn native_pause_menu() -> bool {
+    PAUSE_STATE.load(Ordering::Acquire) == PAUSE_NATIVE_MENU
+}
+
 fn decode_pause_state(raw: u8) -> Option<GamePauseState> {
     match raw {
         PAUSE_PLAYING => Some(GamePauseState::Playing),

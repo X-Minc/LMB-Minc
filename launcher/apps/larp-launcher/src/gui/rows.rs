@@ -76,6 +76,7 @@ pub(crate) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         .collect();
     place_after(&mut rows, "rr_raw", "ray_reconstruction");
     place_after(&mut rows, "fg_camera", "fg_multiplier");
+    place_after(&mut rows, "minc_menu_native_fps", "prewarm_tier");
     rows
 });
 
@@ -93,6 +94,8 @@ fn place_after(rows: &mut Vec<Row>, key: &str, neighbour: &str) {
 
 fn about(key: &str) -> &'static str {
     match key {
+        "minc_pad_backend" => "Auto uses SDL first. With BetterJoy select Prefer XInput to use the virtual Xbox controller and fall back to SDL when it disconnects. Only SDL waits for SDL devices. If SDL fails to start, system input remains available.",
+        "minc_menu_native_fps" => "When frame generation pauses, raise the manual menu cap up to the previous output target or display refresh. Gameplay keeps its original cap.",
         "language" => "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
         "fg_backend" => {
             "Auto picks for you: Streamline (Skodar) on RTX 40/50 with DLSS (RTX 20/30 too once the MFG Unlocker is installed), XeSS when XeSS is the upscaler, and FSR on AMD, Intel and everything else. Streamline (Skodar) is NVIDIA DLSS frame generation with multi-frame. DLSS NGX is the older NVIDIA path, 2x only. MVFG is the engine's own generator, 2x to 6x on any GPU. FSR runs on any GPU at 2x. XeSS reaches 4x on Intel Arc."
@@ -301,6 +304,12 @@ impl Row {
     }
 
     pub(crate) fn label(self, raw: &str) -> String {
+        match (self.key, raw) {
+            ("minc_pad_backend", "sdl") => return "SDL only".into(),
+            ("minc_pad_backend", "prefer") => return "Prefer XInput".into(),
+            ("minc_pad_backend", "xinput") => return "XInput only".into(),
+            _ => {}
+        }
         if let Kind::Slider { unit, .. } = self.kind {
             return match (self.key, raw, unit) {
                 ("first_person_fov", "0", _) => "Default".into(),

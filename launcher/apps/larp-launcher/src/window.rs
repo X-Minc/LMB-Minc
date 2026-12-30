@@ -1074,6 +1074,7 @@ impl View {
         self.last_error = Some(reason);
     }
 }
+mod pads;
 fn buttons(state: &XINPUT_STATE) -> u16 {
     let pad = &state.Gamepad;
     let (x, y) = (pad.sThumbLX as i32, pad.sThumbLY as i32);
@@ -1102,6 +1103,7 @@ fn interact(root: &Path) -> Result<()> {
         exit: CloseGate::default(),
     }));
     VIEW.with_borrow_mut(|v| *v = Rc::downgrade(&state));
+    let mut controllers = pads::Controllers::default();
     let mut pad = 0u16;
     let mut next_pad = Instant::now();
     let mut repeat = next_pad;
@@ -1129,10 +1131,23 @@ fn interact(root: &Path) -> Result<()> {
             }
             let now = Instant::now();
             let active = GetForegroundWindow() == hwnd;
-            if active && now >= next_pad && !v.exit.closing() {
-                let mut input = XINPUT_STATE::default();
-                let connected = (0..4).any(|i| XInputGetState(i, &mut input) == 0);
-                let b = if connected { buttons(&input) } else { 0 };
+            if v.app.launcher_backend().is_none() || v.exit.closing() {
+                drop(v);
+                controllers = pads::Controllers::default();
+                v = state.borrow_mut();
+                pad = 0;
+                next_pad = now + Duration::from_millis(250);
+            } else if active && now >= next_pad {
+                let mode = v.app.launcher_backend().unwrap().to_owned();
+                drop(v);
+                let (sample, status) = controllers.poll(root, &mode);
+                v = state.borrow_mut();
+                if v.app.launcher_pad != status {
+                    v.app.launcher_pad = status;
+                    dirty = true;
+                }
+                let connected = sample.is_some();
+                let b = sample.unwrap_or_default();
                 let mut pressed = b & !pad;
                 if b & 15 != pad & 15 {
                     repeat = now + Duration::from_millis(380)

@@ -1165,6 +1165,7 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
 /// anything else only while XInput lists none.
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
+    if super::routing::mode() == super::routing::Mode::Xinput { return Mode::Off; }
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
         parse_dualsense_mode(std::env::var("LARP_DUALSENSE").ok().as_deref())
     });

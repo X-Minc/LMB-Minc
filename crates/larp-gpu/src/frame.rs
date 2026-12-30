@@ -11,6 +11,8 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 pub mod settings_facts;
+pub(crate) mod menu;
+pub use menu::{map_visible, world_map};
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -523,11 +525,9 @@ fn with_override(interval: Duration) -> Duration {
 
 #[inline]
 fn title_with_focus(title: Duration) -> Duration {
-    interval_for_focus(
-        title,
-        WINDOW_FOCUSED.load(Ordering::Acquire),
-        UNFOCUSED_CAP_US.load(Ordering::Acquire),
-    )
+    let focused = WINDOW_FOCUSED.load(Ordering::Acquire);
+    let foreground = if focused { menu::interval(title) } else { title };
+    interval_for_focus(foreground, focused, UNFOCUSED_CAP_US.load(Ordering::Acquire))
 }
 
 const MOST_HOLD_SHORTENING_PER_CENT: u128 = 1;

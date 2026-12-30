@@ -1351,6 +1351,13 @@ impl AppState {
                 SUB,
             );
             let mut top = r.y + 113. + about_h;
+            if row.key == "minc_pad_backend" {
+                for info in std::iter::once(&self.launcher_pad).chain(&self.pad_status).filter(|s| !s.is_empty()).take(5) {
+                    let value = fit(p, info, SIDE_W - 40., 14.);
+                    label(p, &value, r.x + 20., top, 14., CYAN);
+                    top += 23.;
+                }
+            }
             for (id, name, truth) in frontier::pipeline_features(&self.pipeline) {
                 if Self::guard_for_row(row.key).contains(&id) {
                     let status = format!("{name} · {}", truth.effective);
@@ -1687,12 +1694,13 @@ impl AppState {
             ("DLSS 5 neural rendering", "Model backend, resolution, calls, resets and CPU recording time. Enable GPU timing for GPU costs."),
             ("DLSS quality changes", "Capture up to 30 frames before and 120 after a change in the upscaling preset."),
             ("Detailed GPU timing", "Graphics and compute queue timestamps. May reduce performance. Leave off for normal play."),
+            ("Controller button diagnostics", "Record controller button changes and map state. Turn off after troubleshooting."),
         ];
         let total = flags.iter().filter(|&&on| on).count();
-        label(p, &format!("{total} of 4 enabled   /   Saved automatically for the next launch"), x + 48., y + 174., 17., SUB);
+        label(p, &format!("{total} of 5 enabled   /   Saved automatically for the next launch"), x + 48., y + 174., 17., SUB);
         for (i, (title, note)) in items.iter().enumerate() {
             let id = DIAG_FIRST + i as u32;
-            let r = Rect::new(x + 48., y + 192. + 91. * i as f32, 1178., 82.);
+            let r = Rect::new(x + 48., y + 192. + 75. * i as f32, 1178., 70.);
             self.tile(p, id, r, title, note);
             let on = flags[i];
             label(p, if on { "On" } else { "Off" }, r.right() - 126., r.y + 45., 17., if on { CYAN } else { SUB });
@@ -1716,7 +1724,7 @@ impl AppState {
         label(p, "Tools", x + 48., y + 140., 30., WHITE);
         let status_line = self.update_status_line();
         let enabled = diagnostic_flags(&self.cfg).iter().filter(|&&v| v).count();
-        let diag_title = format!("Performance diagnostics  {enabled}/4");
+        let diag_title = format!("Performance diagnostics  {enabled}/5");
         self.button(p, DIAG_PAGE, Rect::new(x + 156., y + 118., 338., 36.), &diag_title, enabled > 0);
         self.button(p, LIGHT_PAGE, Rect::new(x + 506., y + 118., 180., 36.), "Lighting", false);
         let status_fit = fit(p, &status_line, 285., 15.);

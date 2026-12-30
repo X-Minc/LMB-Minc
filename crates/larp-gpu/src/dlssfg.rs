@@ -1250,7 +1250,10 @@ pub(crate) fn input_copies_vram_bytes() -> u64 {
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; `None` records an explicit missed upscale on that list.
-static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
+// Keep the missing-input reason with the command list until it is submitted.
+static PENDING: Mutex<Vec<(usize, (Option<Inputs>, u8))>> = Mutex::new(Vec::new());
+// Read and written under SUBMITTED, including the explicit None case.
+static SUBMITTED_REASON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The last submitted dispatch, until present. `Some(None)` is an explicit
@@ -1501,11 +1504,11 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     };
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
-        pending_input(epoch, title_list, None);
+        pending_input(epoch, title_list, None, 2);
         return;
     };
     let Some(copies) = input_copies(epoch, depth, vectors) else {
-        pending_input(epoch, title_list, None);
+        pending_input(epoch, title_list, None, 3);
         return;
     };
     const COPY_SOURCE: u32 = 0x800;
@@ -1561,32 +1564,32 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         camera: TITLE_FRAME_INPUTS.get().map_or_else(|| CAMERA_SOURCE.get().and_then(|read| read()), |inputs| inputs.camera),
         late_input: TITLE_FRAME_INPUTS.get().map_or_else(framewarp::sample, |inputs| inputs.late_input),
     };
-    pending_input(epoch, title_list, Some(inputs));
+    pending_input(epoch, title_list, Some(inputs), 0);
 }
 
 /// Replaces inputs from an earlier dispatch on `title_list` with a miss marker,
 /// clearing the submitted slot only if the list actually reaches submission.
 pub(crate) fn missed_upscale(title_list: Option<This>) {
     if let Some(title_list) = title_list && let Some(epoch) = capture_epoch() {
-        pending_input(epoch, title_list, None);
+        pending_input(epoch, title_list, None, 1);
     }
 }
 
-fn pending_input(epoch: u64, title_list: This, mut inputs: Option<Inputs>) {
+fn pending_input(epoch: u64, title_list: This, mut inputs: Option<Inputs>, reason: u8) {
     let key = if title_list.is_null() { 0 } else { crate::list::submitted_key(title_list) as usize };
     if key == 0 {
         return;
     }
     publish_current(&PENDING, &INPUT_EPOCH, epoch, wants_inputs, |pending| {
         CAPTURE_DIRTY.store(true, Release);
-        let prior = pending.iter_mut().find(|(k, _)| *k == key).map(|(_, item)| item);
+        let prior = pending.iter_mut().find(|(k, _)| *k == key).map(|(_, (item, _))| item);
         carry_reset(prior, &mut inputs, |i| &mut i.reset);
-        record_pending(pending, key, inputs);
+        record_pending(pending, key, (inputs, reason));
         PENDING_ANY.store(true, Relaxed);
     });
 }
 
-fn record_pending<T>(pending: &mut Vec<(usize, Option<T>)>, key: usize, inputs: Option<T>) {
+fn record_pending<T>(pending: &mut Vec<(usize, T)>, key: usize, inputs: T) {
     pending.retain(|(k, _)| *k != key);
     if pending.len() >= 8 {
         pending.remove(0);
@@ -1620,12 +1623,13 @@ pub(crate) fn submitted(lists: &[This]) {
     }
     let mut pending = held(&PENDING);
     for &list in lists {
-        if let Some(mut inputs) = take_pending(&mut pending, list as usize) {
+        if let Some((mut inputs, reason)) = take_pending(&mut pending, list as usize) {
             let incoming_reset = inputs.as_ref().map_or(true, |i| i.reset);
             note_watchdog_submitted_reset(incoming_reset);
             let mut submitted = held(&SUBMITTED);
             // A dispatch (or miss) no present took: its reset still counts.
             carry_reset(submitted.as_mut(), &mut inputs, |i| &mut i.reset);
+            SUBMITTED_REASON.store(reason, Relaxed);
             *submitted = Some(inputs);
             SUBMITTED_GEN.fetch_add(1, Release);
         }
@@ -1652,9 +1656,20 @@ pub(crate) struct XefgInputs {
 }
 
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
-pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
-    take_submitted().map(xefg_inputs)
+pub(crate) fn take_for_xefg() -> Result<XefgInputs, u8> {
+    let input = {
+        let mut slot = held(&SUBMITTED);
+        match slot.take() {
+            Some(Some(i)) => i,
+            Some(None) => return Err(SUBMITTED_REASON.load(Relaxed)),
+            None if PENDING_ANY.load(Relaxed) => return Err(4),
+            None => return Err(5),
+        }
+    };
+    Ok(xefg_inputs(input))
 }
+
+pub(crate) fn input_evictions() -> u64 { UNSUBMITTED.load(Relaxed) }
 
 fn xefg_inputs(i: Inputs) -> XefgInputs {
     let camera = i
@@ -4225,6 +4240,8 @@ fn present_frame(
             p.untagged_streak = next_streak;
             if paused && !p.paused_no_inputs {
                 p.paused_no_inputs = true;
+                tracing::info!(?generator, map=crate::frame::world_map(), loading=crate::overlay::ingame::on_loading_screen(),
+                    pause=crate::qa_remote::native_pause_menu(), "native FG paused: missing input or projection");
                 set_generated_each(0);
                 crate::pacing::note_requested(0);
                 crate::pacing::note_accepted(0, false);
@@ -4265,6 +4282,8 @@ fn present_frame(
             p.untagged_streak = next_streak;
             if paused && !p.paused_no_inputs {
                 p.paused_no_inputs = true;
+                tracing::info!(?generator, map=crate::frame::world_map(), loading=crate::overlay::ingame::on_loading_screen(),
+                    pause=crate::qa_remote::native_pause_menu(), "native FG paused: missing input or projection");
                 set_generated_each(0);
                 crate::pacing::note_requested(0);
                 crate::pacing::note_accepted(0, false);
@@ -4280,6 +4299,7 @@ fn present_frame(
         p.untagged_streak = 0;
         if p.paused_no_inputs {
             p.paused_no_inputs = false;
+            tracing::info!(?generator, each, "native FG resumed: current projection and inputs valid");
             p.anew = true;
             p.earlier = None;
             set_generated_each(each);

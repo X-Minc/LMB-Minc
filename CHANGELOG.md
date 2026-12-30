@@ -1,5 +1,11 @@
 # LMB-Minc changelog
 
+## 1.1.0 Hotfix · MapPad
+
+本地版基于 1.1.0 Hotfix，移植了 1.2.0 的地图与暂停菜单提帧、手柄输入和启动器手柄操作。游戏渲染与资源调度沿用 Hotfix。
+
+This local build brings map and pause menu frame pacing, gamepad routing and launcher navigation from 1.2.0 to 1.1.0 Hotfix. It retains the Hotfix renderer and resource scheduling.
+
 [User guide](README.md) · [简体中文使用指南](README.zh-CN.md) · [Build instructions](BUILD.md)
 
 ## [1.1.0](https://github.com/X-Minc/LMB-Minc/releases/tag/v1.1.0)
