@@ -1,18 +1,18 @@
-# LMB-Minc 1.2.0
+# LMB-Minc
 
-[English](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/README.md) · **简体中文** · [更新记录](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/CHANGELOG.md) · [源码构建](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/BUILD.md)
+[English](README.md) · **简体中文** · [更新记录](CHANGELOG.md) · [源码构建](BUILD.md)
 
 LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，让你在支持 Direct3D 12 的 Windows x64 系统上运行 Xbox Series（GDK）游戏。请自行准备游戏文件。
 
-**1.2.0** · [检查 Beer RR](#beer-rr-修复) · [界面语言](#界面语言) · [画质预设](#画质预设) · [光照与渲染](#光照与渲染)
+· [检查 Beer RR](#beer-rr-修复) · [界面语言](#界面语言) · [画质预设](#画质预设) · [光照与渲染](#光照与渲染)
 
 ## 快速开始
 
-1. 下载 [LMB-Minc-1.2.0-Win64.zip](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/LMB-Minc-1.2.0-Win64.zip)，完整解压到新目录。
+1. ?[???](https://github.com/X-Minc/LMB-Minc/releases)?????? Win64 ZIP???[????](BUILD.md)???????? ZIP ?????????
 2. 双击 `start-portable.cmd`。脚本会在安装目录中创建 `appdata` 文件夹，存放便携版应用数据。
 3. 进入启动器后可直接调整设置。准备好游戏文件后，点 **开始游戏** 下方的 **添加游戏目录**。首次安装时，性能悬浮窗和详细诊断默认关闭。
 
-如需校验下载，在 PowerShell 中运行 `Get-FileHash .\LMB-Minc-1.2.0-Win64.zip -Algorithm SHA256`，将结果与 [SHA-256 校验文件](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/LMB-Minc-1.2.0-Win64.zip.sha256) 核对。
+?????? PowerShell ? `Get-FileHash -Algorithm SHA256` ?? ZIP ???????? Release ??? SHA-256 ???????
 
 ### 从 1.0.0、1.1.0 或 1.1.0 Hotfix 升级
 
@@ -78,7 +78,7 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 详细 GPU 计时可能影响帧率。复现问题后退出游戏，**在下次启动游戏前**点击 **导出诊断 ZIP**，从 `logs` 目录取出压缩包。完成后可用 **全部关闭** 关闭诊断，性能悬浮窗需单独设为 **关**。
 
-如需导出 CSV，请在便携包或源码根目录运行 `node tools/perf-v9.cjs "C:\logs\play.log.err"`，将示例路径换成解压后的日志路径。详见[诊断字段与统计口径](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/FEATURES.md)。
+如需导出 CSV，请在便携包或源码根目录运行 `node tools/perf-v9.cjs "C:\logs\play.log.err"`，将示例路径换成解压后的日志路径。详见[诊断字段与统计口径](FEATURES.md)。
 
 <details>
 <summary>单独关闭优化与已知问题</summary>
@@ -101,4 +101,4 @@ LARP_RESIDENCY_PRIORITY = "1" # 显存驻留优先级
 
 反馈问题时，请附上版本或提交号、显卡型号、驱动版本、分辨率、DLSS 档位、帧生成设置和复现步骤。分享日志前请检查并移除个人路径和账号信息。
 
-本项目由 X-Minc 独立维护，主线源码位于 `master`。许可证与第三方归属见源码中的 [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/LICENSE) 和 [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/CREDITS.md)，安装包内的对应说明位于 `bin/legal/`。
+本项目由 X-Minc 独立维护，主线源码位于 `master`。许可证与第三方归属见源码中的 [LICENSE](LICENSE) 和 [CREDITS.md](CREDITS.md)，安装包内的对应说明位于 `bin/legal/`。

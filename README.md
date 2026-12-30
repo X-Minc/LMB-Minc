@@ -1,18 +1,18 @@
-# LMB-Minc 1.2.0
+# LMB-Minc
 
-**English** · [简体中文](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/README.zh-CN.md) · [Changelog](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/CHANGELOG.md) · [Build from source](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/BUILD.md)
+**English** · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [Build from source](BUILD.md)
 
 LMB-Minc runs Xbox Series (GDK) games on Windows x64 with Direct3D 12. It is based on [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1). Supply your own game files.
 
-**1.2.0** · [Check Beer RR](#beer-rr-hotfix) · [Language](#language) · [Graphics presets](#graphics-presets) · [Lighting and rendering](#lighting-and-rendering)
+· [Check Beer RR](#beer-rr-hotfix) · [Language](#language) · [Graphics presets](#graphics-presets) · [Lighting and rendering](#lighting-and-rendering)
 
 ## Quick start
 
-1. Download [LMB-Minc-1.2.0-Win64.zip](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/LMB-Minc-1.2.0-Win64.zip) and extract the entire archive to a new folder.
+1. Download a published Win64 ZIP from [Releases](https://github.com/X-Minc/LMB-Minc/releases), or [build the current source](BUILD.md). Extract the full ZIP into a new folder.
 2. Run `start-portable.cmd`. It creates an `appdata` folder in the installation directory.
 3. Review settings in the launcher. Use the button below **Play** to add your game folder when ready. The performance HUD and detailed diagnostics are off by default.
 
-To verify the download, run `Get-FileHash .\LMB-Minc-1.2.0-Win64.zip -Algorithm SHA256` in PowerShell and compare the result with the [checksum](https://github.com/X-Minc/LMB-Minc/releases/download/v1.2.0/LMB-Minc-1.2.0-Win64.zip.sha256).
+To verify a downloaded ZIP, use PowerShell?s `Get-FileHash -Algorithm SHA256` and compare the result with the checksum attached to that release.
 
 ### Upgrading from 1.0.0, 1.1.0 or 1.1.0 Hotfix
 
@@ -78,7 +78,7 @@ Open **Tools → Performance diagnostics** for the latest complete sample of fra
 
 Detailed GPU timing can reduce FPS. After reproducing the issue, exit the game and export the diagnostics ZIP **before starting another session**. Find the archive in `logs`. Turn off all diagnostics when finished and switch the performance HUD off separately.
 
-For CSV reports, run `node tools/perf-v9.cjs "C:\logs\play.log.err"` from the portable package or source directory with your extracted log path. See the [diagnostic field reference](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/FEATURES.md) for details.
+For CSV reports, run `node tools/perf-v9.cjs "C:\logs\play.log.err"` from the portable package or source directory with your extracted log path. See the [diagnostic field reference](FEATURES.md) for details.
 
 <details>
 <summary>Troubleshooting and known issue</summary>
@@ -102,4 +102,4 @@ An optional Frame Warp UAV swap-chain test returned `DXGI_ERROR_INVALID_CALL` on
 
 Include the version or commit, GPU, driver, resolution, DLSS mode, frame generation settings and reproduction steps. Remove personal paths and account details before sharing logs.
 
-X-Minc independently maintains this project on `master`. See [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/LICENSE) and [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.2.0/CREDITS.md) in the source tree or `bin/legal/` in the portable package.
+X-Minc independently maintains this project on `master`. See [LICENSE](LICENSE) and [CREDITS.md](CREDITS.md) in the source tree or `bin/legal/` in the portable package.
