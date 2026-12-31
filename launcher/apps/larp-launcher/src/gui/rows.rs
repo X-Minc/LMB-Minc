@@ -192,7 +192,7 @@ impl Row {
     }
 
     pub(crate) fn listed(self) -> bool {
-        self.key != "rr_rt_blend"
+        !matches!(self.key, "rr_rt_blend" | "check_on_startup" | "channel")
     }
 
     pub(crate) fn grants_addon(self) -> bool {

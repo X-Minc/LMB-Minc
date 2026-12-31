@@ -184,6 +184,7 @@ fn launcher_resolution_matrix() -> Result<()> {
     ];
     for &(w, h) in &sizes {
         for language in ["zh-CN", "en"] {
+            a.package_version = "1.1.0 Hotfix  ·  MapPad".into();
             a.set_row(key("language"), language)?;
             for page in PAGES.into_iter().chain(pages) {
                 a.goto(page);
@@ -247,26 +248,24 @@ fn launcher_resolution_matrix() -> Result<()> {
                         errors.push(format!("{language} {page:?} {w}x{h} state={state} {e}"));
                     }
                     if (w, h) == (1280, 800)
-                        && language == "zh-CN"
-                        && (page == Page::Diagnostics
+                        && (page == Page::Pictures || (language == "zh-CN" && (page == Page::Diagnostics
                             || (page == Page::Controls && state == 3)
-                            || (page == Page::Graphics && state == 2))
+                            || (page == Page::Graphics && state == 2))))
                         && let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS")
                     {
                         let img = a.software();
                         image::RgbaImage::from_raw(img.width, img.height, img.rgba)
                             .context("Layout preview")?
-                            .save(PathBuf::from(out).join(format!("{page:?}-{state}.png")))?;
+                            .save(PathBuf::from(out).join(format!("{language}-{page:?}-{state}.png")))?;
                     }
                     if page == Page::Home {
                         if (w, h) == (1280, 800)
-                            && language == "zh-CN"
                             && let Some(out) = std::env::var_os("LMB_GUI_TEST_SCREENSHOTS")
                         {
                             let img = a.software();
                             image::RgbaImage::from_raw(img.width, img.height, img.rgba)
                                 .context("Home preview")?
-                                .save(PathBuf::from(out).join(format!("home-{state}.png")))?;
+                                .save(PathBuf::from(out).join(format!("{language}-home-{state}.png")))?;
                         }
                         a.cfg.achievements.enabled = true;
                         a.external = false;
@@ -289,7 +288,11 @@ fn launcher_resolution_matrix() -> Result<()> {
                 "rr_mode",
                 "sharpening",
                 "sharpen_mode",
+                "fg_multiplier",
             ] {
+                if name == "fg_multiplier" {
+                    ROWS[key(name)].set(&mut a.cfg, "2x");
+                }
                 a.cfg.graphics.rr_mode = if name == "rr_mode" {
                     "balanced"
                 } else {
@@ -300,6 +303,9 @@ fn launcher_resolution_matrix() -> Result<()> {
                 // Allow the same preview on hosts with no physical RTX card.
                 a.pipeline.upscaler.effective = "dlss".into();
                 a.pipeline.ray_reconstruction.effective = "on".into();
+                if name == "fg_multiplier" {
+                    a.pipeline.fg_multiplier = FgMultiplier::X2;
+                }
                 a.goto(if name == "prewarm_tier" {
                     Page::PreLaunch
                 } else {

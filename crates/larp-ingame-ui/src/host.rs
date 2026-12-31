@@ -35,6 +35,7 @@ pub enum ToastKind {
     AutoFixed,
     Undone,
     SettingSaved(SettingId, When),
+    FrameGenEnabled(When),
     BeerRrEnabled,
     ApplyFailed(SettingId),
     SaveFailed(SettingId),

@@ -1846,6 +1846,14 @@ fn notice_message(
             Line::format(format_args!("Screenshot saved to {}", path.as_str())),
         (ToastKind::Screenshot(ScreenshotNotice::Failed(error)), _, _) =>
             Line::format(format_args!("Couldn't save screenshot: {}", error.as_str())),
+        (ToastKind::FrameGenEnabled(when), _, _) => Line::format(format_args!(
+            "{} Try LSFG instead for steadier FPS.",
+            match when {
+                When::Now => "Applied live.",
+                When::Reset => "Saved for the next frame reset.",
+                When::Start => "Saved. Restart the game to apply.",
+            }
+        )),
         (ToastKind::BeerRrEnabled, _, _) => {
             let quality = SettingId::RtQuality;
             match settings.known(quality) {
@@ -2708,6 +2716,25 @@ mod tests {
     }
 
     #[test]
+    fn frame_gen_tip_preserves_timing_and_fits_beside_the_open_sheet() {
+        use larp_ui::primitives::{FramePacket, OutputSpec};
+        use larp_ui::text::TextSystem;
+        let mut packet = FramePacket::with_capacity();
+        let mut text = TextSystem::new();
+        packet.reset(OutputSpec::new(1920, 1080, 1), 1);
+        let mut p = Painter::new(&mut packet, &mut text);
+        let room = 1280.0 - box_width(1280.0) - BOX_MARGIN - 64.0;
+        for (when, timing) in [(When::Now, "即时"), (When::Reset, "画面重置"), (When::Start, "重启")] {
+            let msg = notice_message(ToastKind::FrameGenEnabled(when), None, 0, &Settings::defaults());
+            let zh = crate::zh::translate(msg.as_str());
+            assert!(zh.contains(timing) && zh.contains("小黄鸭") && zh.contains("LSFG") && zh.contains("帧率"));
+            for line in [msg.as_str(), zh.as_ref()] {
+                assert!(p.measure(line, ty::LABEL, false) <= room, "{line}");
+            }
+        }
+    }
+
+    #[test]
     fn the_hint_and_banner_copy_is_exact() {
         let chord = Settings::defaults();
         let solo = chord.with(SettingId::PadChord, crate::settings::value::OFF);
@@ -3027,7 +3054,9 @@ mod tests {
         let backend = SettingId::StreamlineFg;
         let backend_blurbs = (0..backend.spec().options.len())
             .map(|i| (backend, settings.with(backend, i as u16).blurb(backend)));
-        for (id, lines) in standard.chain(backend_blurbs) {
+        let fg = SettingId::FrameGen;
+        let fg_on = (fg, settings.with(fg, value::FG_2X).blurb(fg));
+        for (id, lines) in standard.chain(backend_blurbs).chain([fg_on]) {
             for line in lines {
                 assert!(!line.is_empty(), "{id:?}");
                 assert!(!line.contains("LARP_"), "{id:?}: {line}");

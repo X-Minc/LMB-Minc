@@ -10,7 +10,7 @@ use larp_settings::{
     lmb_config::{ADDON_ULTIMATE_EDITION, ADDON_VICE_CITY_PACK, LmbConfig},
 };
 use larp_settings_core::{
-    pipeline::EffectivePipeline,
+    pipeline::{EffectivePipeline, FgMultiplier},
     presets::{self, BUILTIN_PRESETS, Preset},
     registry::{SearchHit, SurfaceFilter, search_settings},
     toml::LmbDoc,
@@ -124,6 +124,7 @@ const LAUNCH_DISMISS: u32 = 79;
 const REPORT_REVEAL: u32 = 80;
 const UPDATE_DISMISS: u32 = 81;
 const OLD_CACHE: u32 = 82;
+const HOME_LANGUAGE: u32 = 83;
 const HOME_MODS_PILL: u32 = 84;
 const MOD_VISE_INSTALL: u32 = 85;
 const MOD_VISE_ROLLBACK: u32 = 86;
@@ -161,7 +162,6 @@ const ACH_SET_PROGRESS_TOASTS: u32 = 2026;
 const ACH_IMPORT: u32 = 2030;
 const ACH_RESET: u32 = 2031;
 const UPDATE_CHECK: u32 = 2040;
-const UPDATE_LATER: u32 = 2041;
 const UPDATE_SKIP: u32 = 2042;
 const UPDATE_ROLLBACK: u32 = 2043;
 const SETTINGS_SEARCH: u32 = 2044;
@@ -460,6 +460,7 @@ pub struct AppState {
     titles: Vec<PathBuf>,
     release: Option<discover::Release>,
     version: String,
+    package_version: String,
     pub(crate) hw: discover::Hardware,
     banner: Option<String>,
     cfg: LmbConfig,
@@ -492,8 +493,6 @@ pub struct AppState {
     update: Option<updater::ReleaseInfo>,
     update_job: Option<std::thread::JoinHandle<Result<updater::UpdateStatus>>>,
     update_check_state: UpdateCheckState,
-    update_check_manual: bool,
-    update_dismissed: bool,
     rollback: Option<updater::RollbackInfo>,
     http: Http,
     page: Page,
@@ -681,6 +680,13 @@ impl AppState {
         let hw = discover::hardware();
         let rollback = updater::available_rollback(&root);
         let presets = preset_library::discover(&root);
+        // version.json describes upstream compatibility. BUILD.txt identifies this package.
+        let package_version = fs::read_to_string(root.join("bin/BUILD.txt"))
+            .ok()
+            .and_then(|info| info.lines().find_map(|s| s.strip_prefix("version=")).map(str::to_owned))
+            .filter(|v| !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b)))
+            .map(|v| v.replace("-hotfix-map-pad", " Hotfix  ·  MapPad"))
+            .unwrap_or_else(|| version.clone());
         let cfg = LmbConfig::default();
         let pipeline = frontier::effective_pipeline(&root, &cfg, &hw);
         let mut s = Self {
@@ -698,6 +704,7 @@ impl AppState {
             titles,
             release,
             version,
+            package_version,
             heap_status: if hw.vendor == Some(0x10de) {
                 "NVIDIA driver profile unavailable for this build"
             } else {
@@ -733,8 +740,6 @@ impl AppState {
             update: None,
             update_job: None,
             update_check_state: UpdateCheckState::Idle,
-            update_check_manual: false,
-            update_dismissed: false,
             rollback,
             http,
             page: Page::Home,
@@ -834,7 +839,6 @@ impl AppState {
             s.cleanup.scan(s.root.clone(), r);
         }
         s.check_steam();
-        s.passive_update_check(std::env::var_os(updater::EXTERNAL_UPDATER_VAR).as_deref());
         #[cfg(windows)]
         if !smoke
             && let Some(r) = &s.release
@@ -1056,22 +1060,8 @@ impl AppState {
         }
     }
 
-    fn passive_update_check(&mut self, external_updater: Option<&std::ffi::OsStr>) {
-        if !self.smoke
-            && self.cfg.updates.check_on_startup
-            && self.cfg.ui.check_updates
-            && self.release.is_some()
-            && updater::startup_check_allowed(external_updater)
-        {
-            self.start_update_check(false);
-        }
-    }
-
-    fn start_update_check(&mut self, manual: bool) {
+    fn start_update_check(&mut self) {
         if self.update_job.is_some() {
-            if manual {
-                self.update_check_manual = true;
-            }
             return;
         }
         let http = self.http.clone();
@@ -1082,16 +1072,12 @@ impl AppState {
         };
         let channel = updater::UpdateChannel::parse(&self.cfg.updates.channel);
         let skipped = self.cfg.updates.skipped_version.clone();
-        self.update_check_manual = manual;
         self.update_check_state = UpdateCheckState::Checking;
-        if manual {
-            self.update_dismissed = false;
-        }
         if let Ok(job) = std::thread::Builder::new().spawn(move || {
             let opts = updater::UpdateCheckOptions {
                 channel,
                 skipped_version: (!skipped.trim().is_empty()).then_some(skipped.as_str()),
-                ignore_skipped: manual,
+                ignore_skipped: true,
             };
             updater::check_for_updates_with_options(
                 &version,
@@ -1148,6 +1134,10 @@ impl AppState {
     }
     pub fn live(&self) -> bool {
         self.release.is_some()
+    }
+    pub(crate) fn chinese(&self) -> bool {
+        let lang = self.settings.get("ui", "language").and_then(|v| v.as_str());
+        crate::zh::enabled(lang.unwrap_or("auto"))
     }
     fn writable(&self) -> bool {
         self.live() && self.banner.is_none() && !self.game_running && self.launch.is_none()
@@ -1431,6 +1421,8 @@ impl AppState {
     fn row_badge(&self, i: usize) -> Option<&'static str> {
         if self.overridden(i) {
             Some("Overridden by [overrides]")
+        } else if ROWS[i].key == "fg_multiplier" && self.pipeline.fg_multiplier != FgMultiplier::Off {
+            Some("Try LSFG for steadier FPS. Disable FG first.")
         } else if ROWS[i].key == "rr_raw" && self.beer_rr_inactive() {
             Some(beer_rr::INACTIVE)
         } else {
@@ -1892,46 +1884,34 @@ impl AppState {
             }
         }
         if self.update_job.as_ref().is_some_and(|j| j.is_finished()) {
-            let manual = std::mem::take(&mut self.update_check_manual);
             match self.update_job.take().unwrap().join() {
                 Ok(Ok(updater::UpdateStatus::UpdateAvailable(info))) => {
                     let tag = info.tag.clone();
                     self.update = Some(info);
-                    self.update_dismissed = false;
                     self.update_check_state = UpdateCheckState::Available(tag.clone());
-                    if manual {
-                        self.toast(format!("Update available: {tag}"), None);
-                    }
+                    self.toast(format!("Update available: {tag}"), None);
                 }
                 Ok(Ok(updater::UpdateStatus::UpToDate(ver))) => {
                     self.update = None;
                     let disp = updater::format_display_version(&ver);
                     self.update_check_state = UpdateCheckState::UpToDate(disp.clone());
-                    if manual {
-                        self.toast(format!("Up to date ({disp})"), None);
-                    }
+                    self.toast(format!("Up to date ({disp})"), None);
                 }
                 Ok(Ok(updater::UpdateStatus::Skipped(msg))) => {
                     self.update = None;
                     self.update_check_state = UpdateCheckState::Skipped(msg.clone());
-                    if manual {
-                        self.toast(msg, None);
-                    }
+                    self.toast(msg, None);
                 }
                 Ok(Err(e)) => {
                     let err_text = format!("{e:#}");
                     self.log(&format!("Update check failed: {err_text}"));
                     self.update_check_state = UpdateCheckState::Failed(err_text.clone());
-                    if manual {
-                        self.toast(format!("Update check failed · {err_text}"), None);
-                    }
+                    self.toast(format!("Update check failed · {err_text}"), None);
                 }
                 Err(_) => {
                     self.log("Update check stopped");
                     self.update_check_state = UpdateCheckState::Failed("Check stopped".into());
-                    if manual {
-                        self.toast("Update check stopped".into(), None);
-                    }
+                    self.toast("Update check stopped".into(), None);
                 }
             }
         }
@@ -2043,7 +2023,6 @@ impl AppState {
             Job::Pagefile(outcome) => self.pagefile_done(outcome)?,
             Job::Updated(r) => {
                 self.update = None;
-                self.update_dismissed = false;
                 self.rollback = updater::available_rollback(&self.root);
                 self.version = updater::installed_version(&self.root);
                 self.update_check_state =
@@ -2777,28 +2756,6 @@ impl AppState {
                 });
             }
         }
-        if let Some(u) = &self.update
-            && !self.update_dismissed
-        {
-            let cur = updater::format_display_version(&self.version);
-            let preview = u.notes_preview(84);
-            let text = if preview.is_empty() {
-                format!("{cur} → {} available", u.tag)
-            } else {
-                format!("{cur} → {} available · {preview}", u.tag)
-            };
-            let mut buttons = Vec::new();
-            if u.has_download() {
-                buttons.push((UPDATE_APPLY, "Update & Restart"));
-            }
-            buttons.push((UPDATE_OPEN, "Release Notes"));
-            buttons.push((UPDATE_LATER, "Later"));
-            out.push(Banner {
-                text,
-                buttons,
-                alert: false,
-            });
-        }
         out
     }
     fn activate(&mut self, id: u32, dir: i32, fraction: Option<f32>) -> Result<Action> {
@@ -2976,6 +2933,11 @@ impl AppState {
                 }
             }
             BEER_RR => self.toggle_beer_rr()?,
+            HOME_LANGUAGE => {
+                let i = ROWS.iter().position(|row| row.key == "language").context("Language setting")?;
+                let language = if self.chinese() { "en" } else { "zh-CN" };
+                self.set_row(i, language)?;
+            }
             HOME_MODS_PILL => {
                 if self.cfg.mods.clean_launch || self.mod_inv.mods_active(false) {
                     let next = !self.cfg.mods.clean_launch;
@@ -3330,12 +3292,7 @@ impl AppState {
                     Ok(Job::OldCache(frontier::remove_old_cache(&old)?))
                 })?;
             }
-            UPDATE_CHECK => {
-                self.start_update_check(true);
-            }
-            UPDATE_LATER => {
-                self.update_dismissed = true;
-            }
+            UPDATE_CHECK => self.start_update_check(),
             UPDATE_SKIP => {
                 let tag = self
                     .update
@@ -3347,13 +3304,9 @@ impl AppState {
                     c.updates.skipped_version = tag_copy;
                     Ok(())
                 })?;
-                self.update_dismissed = true;
                 self.update = None;
                 self.update_check_state = UpdateCheckState::Skipped(format!("Skipped {tag}"));
-                self.toast(
-                    format!("Skipped {tag} · Newer releases will still notify"),
-                    None,
-                );
+                self.toast(format!("Skipped {tag}"), None);
             }
             UPDATE_OPEN => {
                 let url = self
@@ -3527,7 +3480,12 @@ impl AppState {
                 use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
                 // SAFETY: the title and text are static UTF-16 strings.
                 unsafe {
-                    let _ = MessageBoxW(None, w!("高光压缩可减弱灯光亮度。细光线抑制可减淡放射状亮线，也可能削弱细小亮纹。建议从 20% 开始。\n曝光按 SDR 和 HDR 分开调整，每档 0.25 EV。重置只清除这四项。\nDLSS 5 预设依次为原始、自然、增强，仅调整参数。恢复按钮可撤销最近一次开启 Beer RR 时的五项设置。\n修改后重新启动游戏。"), w!("光照与渲染"), MB_OK);
+                    let (message, title) = if self.chinese() {
+                        (w!("高光压缩可减弱灯光亮度。细光线抑制可减淡放射状亮线，也可能削弱细小亮纹。建议从 20% 开始。\n曝光按 SDR 和 HDR 分开调整，每档 0.25 EV。重置只清除这四项。\nDLSS 5 预设依次为原始、自然、增强，仅调整参数。恢复按钮可撤销最近一次开启 Beer RR 时的五项设置。\n修改后重新启动游戏。"), w!("光照与渲染"))
+                    } else {
+                        (w!("Highlight compression softens bright lights. Fine ray suppression can reduce streaks and small highlights. Start at 20%.\nSDR and HDR exposure are separate, in steps of 0.25 EV. Reset affects these four settings only.\nDLSS 5 presets adjust parameters only. Restore reverts the last five settings changed by Beer RR.\nRestart the game to apply changes."), w!("Lighting and rendering"))
+                    };
+                    let _ = MessageBoxW(None, message, title, MB_OK);
                 }
             }
             DIAG_FIRST..=DIAG_LAST | DIAG_ALL | DIAG_NONE => {

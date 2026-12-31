@@ -3142,6 +3142,12 @@ impl Settings {
     }
 
     pub(crate) fn blurb(&self, id: SettingId) -> &'static [&'static str] {
+        if id == SettingId::FrameGen && self.known(id).is_some_and(|v| v != value::FG_OFF) {
+            return &[
+                "For steadier FPS, try Lossless Scaling (LSFG).",
+                "Turn off built-in frame generation before using LSFG.",
+            ];
+        }
         if id == SettingId::FgCamera {
             return &[
                 "Camera data sent to DLSS Frame Generation.",

@@ -110,6 +110,15 @@ impl Chain {
             };
             let (swap, latency) =
                 match factory.CreateSwapChainForHwnd(&gpu.queue, hwnd, &desc, None, None) {
+                    // An unattended desktop can create a swap chain but never display
+                    // a frame. Use the same offscreen path as a missing HWND for smoke tests.
+                    Ok(obj) if smoke && obj.Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED => (
+                        Destination::Headless(
+                            Offscreen::new(&gpu, spec.width, spec.height, OffscreenFormat::Srgb8)?,
+                            "occluded desktop".into(),
+                        ),
+                        HANDLE::default(),
+                    ),
                     Ok(obj) => {
                         let swap: IDXGISwapChain3 = obj.cast()?;
                         factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
@@ -516,7 +525,7 @@ impl Surface {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class,
-                w!("LMB 启动器"),
+                w!("LMB-Minc"),
                 WS_OVERLAPPEDWINDOW,
                 area.left + (area.right - area.left - width) / 2,
                 area.top + (area.bottom - area.top - height) / 2,
@@ -823,25 +832,27 @@ fn motion() -> bool {
     enabled == 0
 }
 fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action> {
+    let chinese = a.chinese();
+    let dialog = |en, zh| if chinese { zh } else { en };
     let result = (|| -> Result<Option<Action>> {
         match effect? {
             Action::None => {}
             Action::Pick => {
-                if let Some(dir) = folder(hwnd, w!("选择游戏目录"))
+                if let Some(dir) = folder(hwnd, dialog(w!("Select the game folder"), w!("选择游戏目录")))
                     .context("Could not open folder picker")?
                 {
                     a.choose(dir)?;
                 }
             }
             Action::PickCache => {
-                if let Some(dir) = folder(hwnd, w!("选择着色器缓存目录"))
+                if let Some(dir) = folder(hwnd, dialog(w!("Select a shader cache folder"), w!("选择着色器缓存目录")))
                     .context("Could not open folder picker")?
                 {
                     a.choose_cache_dir(dir)?;
                 }
             }
             Action::PickSave => {
-                if let Some(dir) = folder(hwnd, w!("选择存档所在的文件夹"))
+                if let Some(dir) = folder(hwnd, dialog(w!("Select the folder containing your saves"), w!("选择存档所在的文件夹")))
                     .context("Could not open folder picker")?
                 {
                     a.import_saves_from(dir)?;
@@ -850,19 +861,19 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             Action::PickModFiles => {
                 let filters = [
                     COMDLG_FILTERSPEC {
-                        pszName: w!("支持的模组"),
+                        pszName: dialog(w!("Supported mods"), w!("支持的模组")),
                         pszSpec: w!(
                             "*.zip;*.luau;*.lua;*.asi;*.dll;*.addon64;*.addon;*.ini;*.zdr;*.ztd;*.zft;*.zcd;*.zdd;*.zbn;*.zmap;*.ztyp;*.zmt;*.mrf;*.meta;*.ymt;*.pso"
                         ),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("所有文件"),
+                        pszName: dialog(w!("All files"), w!("所有文件")),
                         pszSpec: w!("*.*"),
                     },
                 ];
                 let files = pick_files(
                     hwnd,
-                    w!("选择模组文件或 ZIP 压缩包"),
+                    dialog(w!("Select mod files or ZIP archives"), w!("选择模组文件或 ZIP 压缩包")),
                     true,
                     &filters,
                 )
@@ -873,10 +884,10 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             }
             Action::PickViseZip => {
                 let filters = [COMDLG_FILTERSPEC {
-                    pszName: w!("VISE 运行包 (.zip)"),
+                    pszName: dialog(w!("VISE runtime (.zip)"), w!("VISE 运行包 (.zip)")),
                     pszSpec: w!("*.zip"),
                 }];
-                let files = pick_files(hwnd, w!("选择 VISE 运行包 .zip"), false, &filters)
+                let files = pick_files(hwnd, dialog(w!("Select a VISE runtime ZIP"), w!("选择 VISE 运行包 .zip")), false, &filters)
                     .context("Could not open VISE archive picker")?;
                 if let Some(zip_path) = files.into_iter().next() {
                     a.install_vise_zip(zip_path)?;
@@ -885,19 +896,19 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             Action::PickMfgUnlocker => {
                 let filters = [
                     COMDLG_FILTERSPEC {
-                        pszName: w!("多帧生成解锁器 (*.dll;*.zip)"),
+                        pszName: dialog(w!("Multi-frame generation unlocker (*.dll;*.zip)"), w!("多帧生成解锁器 (*.dll;*.zip)")),
                         pszSpec: w!("*.dll;*.zip"),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("动态链接库 (*.dll)"),
+                        pszName: dialog(w!("Dynamic-link libraries (*.dll)"), w!("动态链接库 (*.dll)")),
                         pszSpec: w!("*.dll"),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("ZIP 压缩包 (*.zip)"),
+                        pszName: dialog(w!("ZIP archives (*.zip)"), w!("ZIP 压缩包 (*.zip)")),
                         pszSpec: w!("*.zip"),
                     },
                 ];
-                let files = pick_files(hwnd, w!("选择多帧生成解锁器 DLL 或 ZIP"), false, &filters)
+                let files = pick_files(hwnd, dialog(w!("Select an MFG unlocker DLL or ZIP"), w!("选择多帧生成解锁器 DLL 或 ZIP")), false, &filters)
                     .context("Could not open the MFG Unlocker file picker")?;
                 if let Some(path) = files.into_iter().next() {
                     a.install_mfg_unlocker_file(path)?;
@@ -906,15 +917,15 @@ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action
             Action::PickPresetImport => {
                 let filters = [
                     COMDLG_FILTERSPEC {
-                        pszName: w!("LMB 预设 (.toml)"),
+                        pszName: dialog(w!("LMB preset (.toml)"), w!("LMB 预设 (.toml)")),
                         pszSpec: w!("*.toml"),
                     },
                     COMDLG_FILTERSPEC {
-                        pszName: w!("所有文件"),
+                        pszName: dialog(w!("All files"), w!("所有文件")),
                         pszSpec: w!("*.*"),
                     },
                 ];
-                let files = pick_files(hwnd, w!("导入预设 (.toml)"), false, &filters)
+                let files = pick_files(hwnd, dialog(w!("Import a preset (.toml)"), w!("导入预设 (.toml)")), false, &filters)
                     .context("Could not open preset picker")?;
                 if let Some(preset_path) = files.into_iter().next() {
                     a.import_preset_file(preset_path)?;

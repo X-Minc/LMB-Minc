@@ -976,6 +976,9 @@ impl OverlayShell {
             }
         };
         let beer_rr_enabled = id == SettingId::RrRaw && v == value::ON;
+        let frame_gen_enabled = id == SettingId::FrameGen
+            && self.settings.known(id) == Some(value::FG_OFF)
+            && v != value::FG_OFF;
         self.settings = next;
         self.effective[id.index()] = when;
         let live = when != When::Start;
@@ -990,12 +993,14 @@ impl OverlayShell {
             self.undo = None;
             self.notify(ToastKind::SaveFailed(id), FAILED_SECONDS, t, host);
         } else if show_feedback && self.sheet_open {
-            let notice = if beer_rr_enabled {
-                ToastKind::BeerRrEnabled
+            let (notice, seconds) = if beer_rr_enabled {
+                (ToastKind::BeerRrEnabled, 4.0)
+            } else if frame_gen_enabled {
+                (ToastKind::FrameGenEnabled(when), 4.0)
             } else {
-                ToastKind::SettingSaved(id, when)
+                (ToastKind::SettingSaved(id, when), 2.5)
             };
-            self.notify(notice, if beer_rr_enabled { 4.0 } else { 2.5 }, t, host);
+            self.notify(notice, seconds, t, host);
         }
         if beer_rr_enabled {
             for prerequisite in [
@@ -1976,6 +1981,31 @@ mod tests {
         assert_eq!(r.shell.rows(), Rows::for_view(r.shell.tab(), mode == ViewMode::Advanced, false));
         r.key(Key::Escape);
         assert!(!r.shell.view().sheet_open);
+    }
+
+    #[test]
+    fn frame_gen_tip_only_follows_a_successful_off_to_on_change() {
+        let id = SettingId::FrameGen;
+        let mut r = Rig::new(Rig::quiet_boot().with(SettingId::Upscaler, value::UPSCALER_DLSS));
+        r.open_settled();
+        r.focus(id);
+        r.key(Key::Right);
+        assert_eq!(r.shell.settings().get(id), value::FG_2X);
+        assert_eq!(r.host.toasts.last(), Some(&ToastKind::FrameGenEnabled(When::Reset)));
+        assert!(r.shell.notice.shown(r.t + 3.9));
+        assert!(!r.shell.notice.shown(r.t + 4.0));
+        for key in [Key::Right, Key::Left, Key::Left] {
+            r.key(key);
+            assert_eq!(r.host.toasts.last(), Some(&ToastKind::SettingSaved(id, When::Reset)));
+        }
+        assert_eq!(r.shell.settings().get(id), value::FG_OFF);
+        r.host.fail_apply = Some(id);
+        r.key(Key::Right);
+        assert_eq!(r.host.toasts.last(), Some(&ToastKind::ApplyFailed(id)));
+        r.host.fail_apply = None;
+        r.host.fail_persist = Some(id);
+        r.key(Key::Right);
+        assert_eq!(r.host.toasts.last(), Some(&ToastKind::SaveFailed(id)));
     }
 
     #[test]

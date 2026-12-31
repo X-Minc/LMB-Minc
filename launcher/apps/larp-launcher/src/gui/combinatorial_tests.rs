@@ -164,7 +164,7 @@ fn all_registry_rows_keep_their_canonical_locations_defaults_and_domains() -> Re
         a.goto(page);
         assert_eq!(
             a.items().contains(&Item::Row(i)),
-            def.id != SettingId::RrRtBlend,
+            !matches!(def.id, SettingId::RrRtBlend | SettingId::CheckUpdates | SettingId::UpdateChannel),
             "{} on {page:?}",
             def.key
         );
@@ -1548,6 +1548,33 @@ fn fg_backend_dropdown_uses_the_shared_labels_and_offers_mvfg() -> Result<()> {
             Some(label.as_str())
         );
     }
+    Ok(())
+}
+
+#[test]
+fn fg_advice_tracks_effective_generation_and_respects_overrides() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    installation(dir.path())?;
+    let mut a = open(dir.path())?;
+    a.hw.hags_enabled = Some(true);
+    let mult = key("fg_multiplier");
+    a.set_row(key("upscaler"), "fsr")?;
+    a.set_row(key("fg_backend"), "mvfg")?;
+    a.set_row(mult, "off")?;
+    assert_eq!(a.row_badge(mult), None);
+    a.set_row(mult, "2x")?;
+    let advice = a.row_badge(mult).expect("active FG should show LSFG advice");
+    assert!(advice.contains("LSFG"));
+    assert!(crate::zh::translate(advice).contains("小黄鸭"));
+    a.set_row(key("fg_backend"), "off")?;
+    assert_eq!(a.row_badge(mult), None);
+    a.set_row(key("fg_backend"), "mvfg")?;
+    assert_eq!(a.row_badge(mult), Some(advice));
+    a.set_row(mult, "off")?;
+    assert_eq!(a.row_badge(mult), None);
+    a.cfg.overrides.insert("LARP_FRAME_GENERATION".into(), "2x".into());
+    a.recheck();
+    assert_eq!(a.row_badge(mult), Some("Overridden by [overrides]"));
     Ok(())
 }
 

@@ -31,7 +31,7 @@ const HEAD_H: f32 = 44.;
 const OPTION_H: f32 = 38.;
 pub(super) const SIDE_X: f32 = 844.;
 pub(super) const SIDE_W: f32 = 388.;
-const TAB_W: [f32; TABS.len()] = [70., 96., 130., 96., 132., 130., 112., 70., 72.];
+const TAB_W: [f32; TABS.len()] = [70., 96., 147., 96., 153., 130., 126., 70., 72.];
 
 pub(super) fn ty(size: f32) -> TypeToken {
     let size = size.max(16.5);
@@ -352,8 +352,7 @@ impl AppState {
         text.set_scale(s);
         packet.reset(spec, self.seq);
         let mut p = Painter::new(&mut packet, &mut text);
-        let language = self.settings.get("ui", "language").and_then(|v| v.as_str()).unwrap_or("auto");
-        if crate::zh::enabled(language) {
+        if self.chinese() {
             p.translate = crate::zh::translate;
         }
         p.s = s;
@@ -500,7 +499,7 @@ impl AppState {
         let badge = Rect::new(x + 47., y + 25., 46., 30.);
         p.gradient(badge, GRAD, 45., 8.);
         p.text_center("LMB", badge.x + badge.w * 0.5, y + 47., ty(14.), DARK);
-        label(p, "LAUNCHER", badge.right() + 11., y + 48., 22., WHITE);
+        label(p, "MINC", badge.right() + 11., y + 48., 22., WHITE);
         if ((self.game_running && self.page != Page::Home) || self.launch.is_some())
             && self.save_error.is_none() && !self.external {
             self.banner_strip(p, Rect::new(x + 35., y + 64., 1210., 28.), &Banner {
@@ -556,22 +555,6 @@ impl AppState {
             10.,
             None,
         );
-        let is_release_update = b
-            .buttons
-            .iter()
-            .any(|(id, _)| *id == UPDATE_APPLY || *id == UPDATE_LATER);
-        if is_release_update && r.h >= 60. {
-            let heading = fit(p, &b.text, r.w - 28., 15.);
-            label(p, &heading, r.x + 14., r.y + 24., 15., WHITE);
-            let mut left = r.x + 14.;
-            for (id, text) in &b.buttons {
-                let bw = (p.measure(text, ty(15.), false) + 28.).min(260.);
-                let primary = *id == UPDATE_APPLY;
-                self.button(p, *id, Rect::new(left, r.y + 34., bw, 30.), text, primary);
-                left += bw + 8.;
-            }
-            return;
-        }
         let mut right = r.right() - 4.;
         for (id, text) in b.buttons.iter().rev() {
             let bw = (p.measure(text, ty(15.), false) + 28.).min(330.);
@@ -599,8 +582,9 @@ impl AppState {
     }
     fn home(&mut self, p: &mut Painter, x: f32, y: f32) {
         if !self.logo_art {
-            label(p, "Larp More Better", x + 48., y + 210., 46., WHITE);
-            label(p, "Launcher", x + 48., y + 274., 57., PINK);
+            label(p, "LMB-Minc", x + 48., y + 210., 60., WHITE);
+            let version = fit(p, &format!("v{}", self.package_version.trim_start_matches('v')), 550., 21.);
+            label(p, &version, x + 50., y + 253., 21., CYAN);
         }
         self.button(
             p,
@@ -612,8 +596,8 @@ impl AppState {
         if self.cfg.achievements.enabled {
             self.paint_home_trophy_pill(p, Rect::new(x + 368., y + 318., 256., 72.));
         }
-        let sub = fit(p, &self.subtitle(), 560., 17.);
-        label(p, &sub, x + 50., y + 420., 17., SUB);
+        let sub = fit(p, &format!("Current preset  ·  {}", (p.translate)(&self.subtitle())), 560., 17.);
+        label(p, &sub, x + 50., y + 420., 17., WHITE);
         if let Some(game) = &self.game {
             let name = game
                 .parent()
@@ -624,33 +608,32 @@ impl AppState {
             label(p, &t, x + 50., y + 448., 15., SUB.alpha(0.7));
         }
         let mods_pill_text = if self.cfg.mods.clean_launch {
-            "Clean Session ON · Mods bypassed".to_string()
+            "Mods bypassed".to_owned()
         } else if self.mod_inv.mods_active(false) {
             let n = self.mod_inv.active_count();
             if self.mod_inv.vise_active() {
-                format!("Mods: VISE + {n} active · Clean Session OFF")
+                format!("VISE  ·  {n} active mods")
             } else {
-                format!("Mods: {n} active · Clean Session OFF")
+                format!("{n} active mods")
             }
         } else {
-            "Mods · Open Mods tab".to_string()
+            "Manage mods".to_owned()
         };
-        let mods_pw = (p.measure(&mods_pill_text, ty(16.5), false) + 32.).clamp(230., 460.);
         self.button(
             p,
             HOME_MODS_PILL,
-            Rect::new(x + 48., y + 466., mods_pw, 36.),
+            Rect::new(x + 48., y + 462., 230., 40.),
             &mods_pill_text,
             self.cfg.mods.clean_launch,
         );
+        self.button(p, PIC_OPEN, Rect::new(x + 290., y + 462., 190., 40.), "Manage presets", false);
+        if self.writable() {
+            let other = if self.chinese() { "English" } else { "简体中文" };
+            self.button(p, HOME_LANGUAGE, Rect::new(x + 492., y + 462., 132., 40.), other, false);
+        }
         let mut slot = 0.;
         for b in self.banners() {
-            let is_release_update = b
-                .buttons
-                .iter()
-                .any(|(id, _)| *id == UPDATE_APPLY || *id == UPDATE_LATER);
-            let rows = if b.buttons.iter().any(|(id, _)| *id == UPDATE_DISMISS) || is_release_update
-            {
+            let rows = if b.buttons.iter().any(|(id, _)| *id == UPDATE_DISMISS) {
                 2.
             } else {
                 1.
@@ -658,11 +641,7 @@ impl AppState {
             if slot + rows > 3. {
                 break;
             }
-            let height = if is_release_update {
-                70.
-            } else {
-                38. + (rows - 1.) * 24.
-            };
+            let height = 38. + (rows - 1.) * 24.;
             self.banner_strip(
                 p,
                 Rect::new(x + 640., y + 92. + slot * 44., 592., height),
@@ -670,7 +649,8 @@ impl AppState {
             );
             slot += rows;
         }
-        let health = Rect::new(x + 640., y + 230., 592., 280.);
+        let health_top = (100.0_f32 + slot * 44.).clamp(148., 230.);
+        let health = Rect::new(x + 640., y + health_top, 592., 510. - health_top);
         let health_hover = self.health_panel(p, health);
         label(p, "Quality preset", x + 48., y + 531., 17., SUB);
         if self.beer_rr_offered() {
@@ -764,7 +744,7 @@ impl AppState {
         p.text_center(&pill, pr.x + pw * 0.5, pr.y + 20., ty(14.), color);
         let mut hovered = None;
         for (i, c) in checks.iter().take(5).enumerate() {
-            let top = r.y + 58. + i as f32 * 44.;
+            let top = r.y + 58. + i as f32 * ((r.h - 60.) / 5.);
             let dot = match c.severity {
                 HealthSeverity::Critical => PINK,
                 HealthSeverity::Warning => AMBER,
@@ -1346,10 +1326,10 @@ impl AppState {
             .then(|| (focus - ROW) as usize)
             .and_then(|i| ROWS.get(i));
         let graphics = self.page == Page::Graphics;
-        let update_h = 160. + if self.update.is_some() { 84. } else { 0. }
+        let update_h = if self.update.is_some() { 138. } else { 0. }
             + if self.rollback.is_some() { 44. } else { 0. };
         let reserve = match self.page {
-            Page::PreLaunch => update_h + 16.,
+            Page::PreLaunch if update_h > 0. => update_h + 16.,
             Page::Experimental => 336.,
             _ => 0.,
         };
@@ -1438,7 +1418,7 @@ impl AppState {
         if self.page == Page::Experimental {
             self.paint_large_pages_card(p, x + SIDE_X, r.bottom() + 16., SIDE_W);
         }
-        if self.page == Page::PreLaunch {
+        if self.page == Page::PreLaunch && update_h > 0. {
             self.paint_updates_card(p, Rect::new(x + SIDE_X, r.bottom() + 16., SIDE_W, update_h));
         }
     }
@@ -1591,35 +1571,11 @@ impl AppState {
     }
     fn paint_updates_card(&mut self, p: &mut Painter, r: Rect) {
         boxy(p, r, PANEL.with_alpha(235));
-        label(p, "Launcher Updates", r.x + 20., r.y + 34., 19., WHITE);
-        let ver_line = format!(
-            "Installed {} · Channel: {}",
-            updater::format_display_version(&self.version),
-            updater::UpdateChannel::parse(&self.cfg.updates.channel).label()
-        );
-        let ver_fit = fit(p, &ver_line, r.w - 40., 15.);
-        label(p, &ver_fit, r.x + 20., r.y + 62., 15., SUB);
-        let status_line = if matches!(self.update_check_state, UpdateCheckState::Idle) {
-            "Check manually or choose a channel.".to_owned()
-        } else { self.update_status_line() };
-        let status_fit = fit(p, &status_line, r.w - 40., 15.);
-        let status_col = if self.update.is_some() { CYAN } else { WHITE };
-        label(p, &status_fit, r.x + 20., r.y + 90., 15., status_col);
-        let check_label = if self.update_job.is_some() {
-            "Checking…"
-        } else {
-            "Check for Updates"
-        };
-        let mut btn_y = r.y + 106.;
-        self.button(
-            p,
-            UPDATE_CHECK,
-            Rect::new(r.x + 18., btn_y, r.w - 36., 36.),
-            check_label,
-            false,
-        );
-        btn_y += 44.;
+        let mut btn_y = r.y + 5.;
         if let Some(u) = self.update.clone() {
+            let status = fit(p, &self.update_status_line(), r.w - 40., 16.);
+            label(p, &status, r.x + 20., r.y + 29., 16., CYAN);
+            btn_y += 42.;
             let (id, txt) = if u.has_download() {
                 (UPDATE_APPLY, "Update & Restart")
             } else {
@@ -1760,14 +1716,12 @@ impl AppState {
 
     fn tools(&mut self, p: &mut Painter, x: f32, y: f32) {
         label(p, "Tools", x + 48., y + 140., 30., WHITE);
-        let status_line = self.update_status_line();
+        let status_line = if self.update.is_some() { "See Launch options".to_owned() } else { String::new() };
         let enabled = diagnostic_flags(&self.cfg).iter().filter(|&&v| v).count();
         let diag_title = format!("Performance diagnostics  {enabled}/5");
         self.button(p, DIAG_PAGE, Rect::new(x + 156., y + 118., 338., 36.), &diag_title, enabled > 0);
         self.button(p, LIGHT_PAGE, Rect::new(x + 506., y + 118., 180., 36.), "Lighting", false);
-        let status_fit = fit(p, &status_line, 285., 15.);
-        let status_col = if self.update.is_some() { CYAN } else { SUB };
-        p.text_right(&status_fit, x + 984., y + 141., ty(15.), status_col, false);
+        p.text_right(&status_line, x + 984., y + 141., ty(15.), CYAN, false);
         let check_label = if self.update_job.is_some() {
             "Checking…"
         } else {

@@ -6,11 +6,13 @@ LMB-Minc runs Xbox Series (GDK) games on Windows x64 with Direct3D 12. It is bas
 
 **New in 1.1.0** · [Switch the launcher and F10 language](#language) · [Save graphics presets](#graphics-presets) · [Adjust light streaks and exposure](#lighting-and-rendering)
 
-This local build brings map and pause menu frame pacing, gamepad routing and launcher navigation from 1.2.0 to 1.1.0 Hotfix. It retains the Hotfix renderer and resource scheduling.
+MapPad brings map and pause menu frame pacing, gamepad routing and launcher navigation from 1.2.0 to 1.1.0 Hotfix. It also reduces CPU work for drawing, command submission, ray tracing and texture streaming in dense scenes.
 
 - Under Pre-Launch, Map and pause menu FPS is enabled by default. With a manual cap and paused frame generation, menus can use the prior output target up to the display refresh rate. A 30 FPS cap with 2× generation can target 60 FPS. Gameplay restores the original cap.
 - Controls includes Auto, SDL only, Prefer XInput and XInput only. With BetterJoy, Prefer XInput switches back to SDL if the virtual pad disconnects. Restart the game after changing the selection.
 - Controller button diagnostics under Tools records button changes and map state. It is off by default.
+- Switch languages and manage presets from Home. The launcher no longer checks for updates at startup or shows an update banner on Home.
+- When built-in frame generation is enabled, the launcher and F10 suggest trying Lossless Scaling (LSFG). It felt smoother in our city test. Results vary by scene and hardware. Turn off built-in frame generation before enabling LSFG. The reminder does not change your settings.
 
 ## Quick start
 
@@ -20,13 +22,13 @@ This local build brings map and pause menu frame pacing, gamepad routing and lau
 
 Use `Get-FileHash .\LMB-Minc-1.1.0-Hotfix-MapPad-Win64.zip -Algorithm SHA256` and compare with the adjacent .sha256 file.
 
-### Upgrading from 1.0.0
+### Upgrading from a previous release
 
 Close the game and launcher. Back up saves, mods, `lmb.toml` and the `presets` folder if present. Start with the new defaults, then restore your settings and presets. Keep the old installation until you verify your saves and mods. The launcher may display `0.8.1` for upstream engine compatibility. See `bin/BUILD.txt` for the package version.
 
 ## Language
 
-In the launcher or in the **F10** menu, open **Overlay & HUD → Language**. Standard mode supports all three choices. Follow system (`auto`) uses Simplified Chinese when it is the preferred system language and English otherwise. You can also select English (`en`) or Simplified Chinese (`zh-CN`).
+Choose **English** or **简体中文** on Home to switch languages. In the launcher or in the **F10** menu, open **Overlay & HUD → Language**. Standard mode supports all three choices. Follow system (`auto`) uses Simplified Chinese when it is the preferred system language and English otherwise. You can also select English (`en`) or Simplified Chinese (`zh-CN`).
 
 Both interfaces save the preference under `[ui]` in `lmb.toml`. The launcher reads changes made in F10 when the game closes. Game dialogue and subtitles stay unchanged. If F10 falls back to English, install Microsoft YaHei, SimHei or SimSun.
 
@@ -73,7 +75,7 @@ Open **Tools → Performance diagnostics** for the latest complete sample of fra
 
 Detailed GPU timing can reduce FPS. After reproducing the issue, exit the game and export the diagnostics ZIP **before starting another session**. Find the archive in `logs`. Turn off all diagnostics when finished and switch the performance HUD off separately.
 
-For CSV reports, run `node tools/perf-v9.cjs "C:\logs\play.log.err"` from the source directory with your extracted log path. See the [diagnostic field reference](https://github.com/X-Minc/LMB-Minc/blob/master/FEATURES.md) for details.
+For CSV reports, run `node tools/perf-v9.cjs "C:\logs\play.log.err"` from the source directory with your extracted log path. See the [diagnostic field reference](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix-map-pad/FEATURES.md) for details.
 
 <details>
 <summary>Troubleshooting and known issue</summary>
@@ -97,4 +99,4 @@ An optional Frame Warp UAV swap-chain test returned `DXGI_ERROR_INVALID_CALL` on
 
 Include the version or commit, GPU, driver, resolution, DLSS mode, frame generation settings and reproduction steps. Remove personal paths and account details before sharing logs.
 
-X-Minc independently maintains this project on `master`. See [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/LICENSE) and [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/CREDITS.md) in the source tree or `bin/legal/` in the portable package.
+X-Minc independently maintains this project on `master`. See [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix-map-pad/LICENSE) and [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix-map-pad/CREDITS.md) in the source tree or `bin/legal/` in the portable package.

@@ -403,12 +403,19 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("{e:#}");
             if env::args_os().nth(1).is_none_or(|s| s == "--play") {
-                let message = if env::args_os().nth(1).is_some() || e.is::<GameStart>() {
-                    format!(
-                        "游戏启动失败。\n\n{e:#}\n\n详情请查看 logs/play.log.err。"
-                    )
-                } else {
-                    format!("无法打开 LMB 启动器。\n\n{e:#}")
+                let chinese = env::current_exe().ok()
+                    .and_then(|exe| store::load_lmb(exe.parent()?).ok())
+                    .map(|cfg| {
+                        let doc = cfg.document();
+                        zh::enabled(doc.get("ui", "language").and_then(|v| v.as_str()).unwrap_or("auto"))
+                    })
+                    .unwrap_or_else(|| zh::enabled("auto"));
+                let playing = env::args_os().nth(1).is_some() || e.is::<GameStart>();
+                let message = match (playing, chinese) {
+                    (true, true) => format!("游戏启动失败。\n\n{e:#}\n\n详情请查看 logs/play.log.err。"),
+                    (true, false) => format!("Game launch failed.\n\n{e:#}\n\nSee logs/play.log.err for details."),
+                    (false, true) => format!("无法打开 LMB 启动器。\n\n{e:#}"),
+                    (false, false) => format!("Could not open the LMB launcher.\n\n{e:#}"),
                 };
                 if let Ok(path) = env::current_exe()
                     && let Some(root) = path.parent()
@@ -425,7 +432,7 @@ fn main() -> ExitCode {
                         let _ = MessageBoxW(
                             None,
                             &HSTRING::from(message),
-                            w!("LMB 启动器"),
+                            w!("LMB-Minc"),
                             MB_OK | MB_ICONERROR,
                         );
                     }

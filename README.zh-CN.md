@@ -1,16 +1,18 @@
 # LMB-Minc 1.1.0 Hotfix · MapPad
 
-[English](README.md) · **简体中文** · [更新记录](CHANGELOG.md) · [源码构建](BUILD.md)
+[English](README.md) · **简体中文** · [更新记录](CHANGELOG.zh-CN.md) · [源码构建](BUILD.zh-CN.md)
 
 LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1)，让你在支持 Direct3D 12 的 Windows x64 系统上运行 Xbox Series（GDK）游戏。请自行准备游戏文件。
 
 **1.1.0 新功能** · [切换启动器和 F10 语言](#界面语言) · [保存画质预设](#画质预设) · [调节灯光和曝光](#光照与渲染)
 
-本地版基于 1.1.0 Hotfix，移植了 1.2.0 的地图与暂停菜单提帧、手柄输入和启动器手柄操作。游戏渲染与资源调度沿用 Hotfix。
+MapPad 基于 1.1.0 Hotfix，移植了 1.2.0 的地图与暂停菜单提帧、手柄输入和启动器手柄操作，并减少了密集场景中绘制、命令提交、光追和纹理流送的 CPU 开销。
 
 - 「启动选项 → 地图与暂停菜单提帧」默认开启。手动限帧且插帧暂停时，菜单可临时提升到此前的输出目标，最高不超过显示器刷新率。基础 30 FPS 搭配 2 倍插帧时，菜单目标最高 60 FPS。返回游戏后恢复原限帧。
 - 「控制 → 手柄输入后端」默认自动。还可选仅 SDL、优先 XInput 或仅 XInput。使用 BetterJoy 时可选优先 XInput，虚拟手柄断开后自动回到 SDL。修改后重新启动游戏。
 - 在「工具 → 性能诊断」中可以临时开启「手柄按键诊断」。该选项记录按键状态变化及地图状态，默认关闭。
+- 启动器首页新增中英文切换和画质预设管理快捷入口。启动时不再自动检查更新，首页不再显示版本更新横幅。
+- 开启内置帧生成时，启动器和 F10 会建议使用小黄鸭（Lossless Scaling，LSFG）插帧。城区测试中体验更流畅，效果因场景和硬件而异。请先关闭内置帧生成，再开启小黄鸭。提示不会自动修改设置。
 
 ## 快速开始
 
@@ -20,13 +22,13 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 使用 PowerShell 运行 `Get-FileHash .\LMB-Minc-1.1.0-Hotfix-MapPad-Win64.zip -Algorithm SHA256`，与同目录的 .sha256 文件核对。
 
-### 从 1.0.0 升级
+### 从旧版升级
 
 关闭游戏和启动器，备份存档、模组、`lmb.toml` 及已有的 `presets` 文件夹。先用新版默认设置启动，再恢复个人设置和预设。确认存档和模组正常后再清理旧目录。启动器中显示的 `0.8.1` 是上游引擎兼容版本，发布包版本见 `bin/BUILD.txt`。
 
 ## 界面语言
 
-在启动器或游戏内 **F10 → 叠加层与 HUD → 语言**（Overlay & HUD → Language）中切换语言。普通模式即可操作。默认跟随系统（`auto`），系统首选语言为简体中文时显示中文，其他情况显示英文。也可手动选择简体中文（`zh-CN`）或英文（`en`）。
+在首页点击 **English** 或 **简体中文** 可直接切换语言。在启动器或游戏内 **F10 → 叠加层与 HUD → 语言**（Overlay & HUD → Language）中切换语言。普通模式即可操作。默认跟随系统（`auto`），系统首选语言为简体中文时显示中文，其他情况显示英文。也可手动选择简体中文（`zh-CN`）或英文（`en`）。
 
 两处共用 `lmb.toml` 中的 `[ui]` 设置。退出游戏后，启动器会读取 F10 保存的选择。游戏对白和字幕保持原样。如果 F10 仍显示英文，请确认 Windows 已安装微软雅黑、黑体或宋体。
 
@@ -73,7 +75,7 @@ LMB-Minc 基于 [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-
 
 详细 GPU 计时可能影响帧率。复现问题后退出游戏，**在下次启动游戏前**点击 **导出诊断 ZIP**，从 `logs` 目录取出压缩包。完成后可用 **全部关闭** 关闭诊断，性能悬浮窗需单独设为 **关**。
 
-如需导出 CSV，请在源码根目录运行 `node tools/perf-v9.cjs "C:\logs\play.log.err"`，将示例路径换成解压后的日志路径。详见[诊断字段与统计口径](https://github.com/X-Minc/LMB-Minc/blob/master/FEATURES.md)。
+如需导出 CSV，请在源码根目录运行 `node tools/perf-v9.cjs "C:\logs\play.log.err"`，将示例路径换成解压后的日志路径。详见[诊断字段与统计口径](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix-map-pad/FEATURES.md)。
 
 <details>
 <summary>单独关闭优化与已知问题</summary>
@@ -96,4 +98,4 @@ LARP_RESIDENCY_PRIORITY = "1" # 显存驻留优先级
 
 反馈问题时，请附上版本或提交号、显卡型号、驱动版本、分辨率、DLSS 档位、帧生成设置和复现步骤。分享日志前请检查并移除个人路径和账号信息。
 
-本项目由 X-Minc 独立维护，主线源码位于 `master`。许可证与第三方归属见源码中的 [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/LICENSE) 和 [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0/CREDITS.md)，安装包内的对应说明位于 `bin/legal/`。
+本项目由 X-Minc 独立维护，主线源码位于 `master`。许可证与第三方归属见源码中的 [LICENSE](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix-map-pad/LICENSE) 和 [CREDITS.md](https://github.com/X-Minc/LMB-Minc/blob/v1.1.0-hotfix-map-pad/CREDITS.md)，安装包内的对应说明位于 `bin/legal/`。

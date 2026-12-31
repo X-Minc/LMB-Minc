@@ -81,7 +81,7 @@ impl AppState {
             PIC_FIRST..=PIC_END => {
                 let row = (id - PIC_FIRST) as usize;
                 let i = count + self.pictures.page * PIC_ROWS + row / 4;
-                let p = self.presets.get(i).context("请重新打开预设管理")?.clone();
+                let p = self.presets.get(i).context("Reopen the preset manager")?.clone();
                 match row % 4 {
                     0 => {
                         self.preset(i)?;
@@ -109,11 +109,11 @@ impl AppState {
             Edit::Reset => {
                 let preset = presets::capture_picture(&LmbConfig::default().document(), "Custom");
                 self.apply_template(&preset)?;
-                self.toast("已恢复默认画质，保留个人预设".into(), self.undo.clone());
+                self.toast("Defaults restored. Saved presets are unchanged.".into(), self.undo.clone());
             }
             Edit::Delete(p) => {
                 preset_library::delete_picture(&self.root, &p)?;
-                self.toast("已删除预设，当前画质保持不变".into(), None);
+                self.toast("Preset deleted. Current settings are unchanged.".into(), None);
             }
             Edit::Rename(p) => {
                 let active = self.active_preset() == p.name;
@@ -123,7 +123,7 @@ impl AppState {
                 if active {
                     selected = Some(renamed);
                 }
-                self.toast("已重命名预设".into(), None);
+                self.toast("Preset renamed".into(), None);
             }
             Edit::New | Edit::Replace(_) => {
                 let old = if let Edit::Replace(ref p) = edit {
@@ -139,7 +139,7 @@ impl AppState {
         }
         self.presets = preset_library::discover(&self.root);
         if let Some(p) = selected {
-            self.save_now("已保存画质预设", |cfg| {
+            self.save_now("Graphics preset saved", |cfg| {
                 cfg.edit_document(|doc| {
                     doc.set("meta", "launcher_preset", p.name.as_str());
                     let digest = preset_library::settings_fingerprint(doc);
@@ -150,7 +150,7 @@ impl AppState {
             if let Some(i) = self.presets.iter().position(|x| x.name == p.name) {
                 self.pictures.page = i.saturating_sub(BUILTIN_PRESETS.len()) / PIC_ROWS;
             }
-            self.toast(format!("当前预设：{}", p.name), None);
+            self.toast(format!("Current preset · {}", p.name), None);
         }
         let last = self.presets.len().saturating_sub(BUILTIN_PRESETS.len() + 1) / PIC_ROWS;
         self.pictures.page = self.pictures.page.min(last);
@@ -158,12 +158,12 @@ impl AppState {
     }
 
     pub(super) fn paint_pictures(&mut self, p: &mut Painter, x: f32, y: f32) {
-        self.back(p, x, y, "画质预设管理");
+        self.back(p, x, y, "Graphics presets");
         let current = self.active_preset().to_owned();
         let name = fit(p, preset_library::display_name(&current), 640., 18.);
         label(
             p,
-            &format!("当前画质  ·  {name}"),
+            &format!("Current settings  ·  {name}"),
             x + 490.,
             y + 130.,
             18.,
@@ -171,19 +171,19 @@ impl AppState {
         );
         if let Some(edit) = self.pictures.pending.clone() {
             let (title, prompt) = match edit {
-                Edit::New => ("另存为新预设", "输入预设名称，按回车保存。".into()),
-                Edit::Rename(old) => ("重命名预设", format!("原名称：{}", old.name)),
+                Edit::New => ("Save as new preset", "Enter a name and press Enter to save.".into()),
+                Edit::Rename(old) => ("Rename preset", format!("Previous name · {}", old.name)),
                 Edit::Replace(old) => (
-                    "用当前画质覆盖预设？",
-                    format!("将覆盖「{}」的全部画质参数。", old.name),
+                    "Overwrite this preset?",
+                    format!("Replace all graphics settings in “{}”.", old.name),
                 ),
                 Edit::Delete(old) => (
-                    "删除预设？",
-                    format!("将删除「{}」的预设文件，当前画质保持不变。", old.name),
+                    "Delete this preset?",
+                    format!("Delete “{}” and keep the current graphics settings.", old.name),
                 ),
                 Edit::Reset => (
-                    "恢复默认画质？",
-                    "将重置图形、光照和显存设置，保留已保存的预设和游戏存档。".into(),
+                    "Restore defaults?",
+                    "Reset graphics, lighting and VRAM settings. Saved presets and game saves will be kept.".into(),
                 ),
             };
             boxy(p, Rect::new(x + 190., y + 200., 900., 335.), PANEL);
@@ -210,19 +210,19 @@ impl AppState {
                 p,
                 PIC_CANCEL,
                 Rect::new(x + 230., y + 438., 190., 48.),
-                "取消",
+                "Cancel",
                 false,
             );
             self.button(
                 p,
                 PIC_CONFIRM,
                 Rect::new(x + 824., y + 438., 216., 48.),
-                "确认",
+                "Confirm",
                 true,
             );
             return;
         }
-        label(p, "内置预设", x + 48., y + 194., 20., WHITE);
+        label(p, "Built-in presets", x + 48., y + 194., 20., WHITE);
         for (i, b) in BUILTIN_PRESETS.iter().enumerate() {
             self.button(
                 p,
@@ -236,7 +236,7 @@ impl AppState {
         let count = self.presets.len().saturating_sub(BUILTIN_PRESETS.len());
         label(
             p,
-            &format!("我的预设  ·  {} 项", count),
+            &format!("My presets  ·  {}", count),
             x + 48.,
             y + 320.,
             20.,
@@ -246,34 +246,34 @@ impl AppState {
             p,
             PIC_NEW,
             Rect::new(x + 286., y + 287., 240., 44.),
-            "另存当前画质",
+            "Save current settings",
             true,
         );
         self.button(
             p,
             PRESET_IMPORT,
             Rect::new(x + 538., y + 287., 176., 44.),
-            "导入预设",
+            "Import preset",
             false,
         );
         self.button(
             p,
             PRESET_EXPORT,
             Rect::new(x + 726., y + 287., 228., 44.),
-            "导出当前画质",
+            "Export settings",
             false,
         );
         self.button(
             p,
             PIC_RESET,
             Rect::new(x + 966., y + 287., 260., 44.),
-            "恢复默认画质",
+            "Restore defaults",
             false,
         );
         if count == 0 {
             label(
                 p,
-                "暂未保存预设。调整画质后点击“另存当前画质”，也可导入 TOML 文件。",
+                "No saved presets yet. Save your current settings or import a TOML file.",
                 x + 48.,
                 y + 422.,
                 18.,
@@ -297,10 +297,10 @@ impl AppState {
                 if active { CYAN } else { WHITE },
             );
             for (j, caption) in [
-                if active { "使用中" } else { "应用" },
-                "覆盖保存",
-                "重命名",
-                "删除",
+                if active { "Active" } else { "Apply" },
+                "Overwrite",
+                "Rename",
+                "Delete",
             ]
             .iter()
             .enumerate()
@@ -319,7 +319,7 @@ impl AppState {
                 p,
                 PIC_PREV,
                 Rect::new(x + 48., y + 674., 128., 40.),
-                "上一页",
+                "Previous",
                 false,
             );
         }
@@ -328,13 +328,13 @@ impl AppState {
                 p,
                 PIC_NEXT,
                 Rect::new(x + 194., y + 674., 128., 40.),
-                "下一页",
+                "Next",
                 false,
             );
         }
         label(
             p,
-            "应用后自动保存。请在游戏关闭时切换，下一次启动生效。",
+            "Changes are saved automatically. Switch presets with the game closed, then launch to apply.",
             x + 406.,
             y + 701.,
             17.,

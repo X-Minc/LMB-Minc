@@ -1187,23 +1187,34 @@ impl updater::HttpClient for CountingHttp {
 }
 
 #[test]
-fn recomplauncher_suppresses_the_startup_update_check() -> Result<()> {
-    use std::ffi::OsStr;
+fn startup_never_checks_for_updates_even_with_legacy_flags() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let mut a = app(d.path())?;
+    let a = app(d.path())?;
+    assert!(a.cfg.ui.check_updates && a.release.is_some());
+    drop(a);
     let calls = Arc::new(AtomicUsize::new(0));
-    a.http = Arc::new(CountingHttp(calls.clone()));
-    a.smoke = false;
-    assert!(a.cfg.ui.check_updates && a.release.is_some() && a.update_job.is_none());
-    a.passive_update_check(Some(OsStr::new("1")));
+    let mut a = AppState::open_with(d.path(), d.path().join("art"), false, Arc::new(CountingHttp(calls.clone())))?;
     assert!(a.update_job.is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    for allowed in [Some(OsStr::new("0")), None] {
-        a.passive_update_check(allowed);
-        let job = a.update_job.take().context("update check did not start")?;
-        assert!(job.join().unwrap().is_err());
+    a.goto(Page::PreLaunch);
+    frame(&mut a)?;
+    assert!(!a.hits.iter().any(|h| matches!(h.node, UPDATE_CHECK | UPDATE_OPEN | UPDATE_APPLY)));
+    assert!(!a.items().contains(&Item::Row(key("check_on_startup"))));
+    Ok(())
+}
+
+#[test]
+fn home_language_shortcut_switches_both_ways() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let mut a = app(d.path())?;
+    let initial = a.chinese();
+    for chinese in [!initial, initial] {
+        frame(&mut a)?;
+        click(&mut a, HOME_LANGUAGE)?;
+        a.flush()?;
+        assert_eq!(a.chinese(), chinese);
+        assert_eq!(ROWS[key("language")].get(&saved(&a)?), if chinese { "zh-CN" } else { "en" });
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
     Ok(())
 }
 
@@ -1571,7 +1582,7 @@ fn migration_tree_and_quarantine_banners() -> Result<()> {
 }
 
 #[test]
-fn update_banner_offers_preserving_update_or_download() -> Result<()> {
+fn manual_release_results_never_add_a_home_banner() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
     a.version = "v0.7.0".into();
@@ -1590,35 +1601,18 @@ fn update_banner_offers_preserving_update_or_download() -> Result<()> {
         source: Some("github".into()),
     });
     frame(&mut a)?;
+    assert!(!a.banners().iter().any(|b| b.text.contains("v0.7.1")));
+    assert!(!a.hits.iter().any(|h| matches!(h.node, UPDATE_APPLY | UPDATE_OPEN)));
+    a.goto(Page::PreLaunch);
+    frame(&mut a)?;
     assert_eq!(
         click(&mut a, UPDATE_OPEN)?,
         Action::Draft(format!("{RELEASES}/tag/v0.7.1"))
     );
-    assert!(a.banners().iter().any(|b| {
-        b.text.contains("v0.7.0 → v0.7.1 available")
-            && b.text.contains("Auto-updater")
-            && b.buttons == vec![(UPDATE_OPEN, "Release Notes"), (UPDATE_LATER, "Later")]
-    }));
-
     a.update.as_mut().unwrap().asset_url = Some("https://example.invalid/lmb.zip".into());
+    a.goto(Page::Home);
     frame(&mut a)?;
-    assert!(a.banners().iter().any(|b| {
-        b.buttons
-            == vec![
-                (UPDATE_APPLY, "Update & Restart"),
-                (UPDATE_OPEN, "Release Notes"),
-                (UPDATE_LATER, "Later"),
-            ]
-    }));
-
-    // Clicking Later hides the Home banner for this session.
-    click(&mut a, UPDATE_LATER)?;
-    frame(&mut a)?;
-    assert!(
-        !a.banners()
-            .iter()
-            .any(|b| b.buttons.iter().any(|(id, _)| *id == UPDATE_APPLY))
-    );
+    assert!(!a.hits.iter().any(|h| matches!(h.node, UPDATE_APPLY | UPDATE_OPEN)));
     Ok(())
 }
 
@@ -2151,13 +2145,13 @@ fn finish_update_check(a: &mut AppState) -> Result<()> {
 }
 
 #[test]
-fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()> {
+fn tools_checks_only_on_request_and_can_skip_a_release() -> Result<()> {
     let d = tempfile::tempdir()?;
     let mut a = app(d.path())?;
     a.version = "v0.7.0".into();
     a.smoke = false;
 
-    // 1. Offline startup check fails silently into subtle status text (no scary toast).
+    // No automatic checks or notifications on startup.
     a.message.clear();
     a.until = 0.;
     a.http = Arc::new(MapHttp(larp_settings::Map::from([
@@ -2167,10 +2161,12 @@ fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()
             Err("offline".into()),
         ),
     ])));
-    a.passive_update_check(None);
-    finish_update_check(&mut a)?;
-    assert!(a.update.is_none());
+    assert!(a.update_job.is_none());
     assert!(a.message.is_empty());
+    a.goto(Page::Tools);
+    frame(&mut a)?;
+    click(&mut a, UPDATE_CHECK)?;
+    finish_update_check(&mut a)?;
     assert_eq!(a.update_status_line(), "Offline · update check unavailable");
 
     // 2. Manual "Check for Updates" from Tools discovers v0.7.1 via GTA HUB fallback.
@@ -2202,7 +2198,7 @@ fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()
     assert_eq!(a.update.as_ref().map(|u| u.tag.as_str()), Some("v0.7.1"));
     assert_eq!(a.update_status_line(), "Update available (v0.7.1)");
 
-    // 3. Overlay & UI page shows Update channel + Check on startup + Skip this version.
+    // Only a manual result exposes release actions.
     a.goto(Page::PreLaunch);
     frame(&mut a)?;
     click(&mut a, UPDATE_SKIP)?;
@@ -2210,24 +2206,9 @@ fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()
     assert!(a.update.is_none());
     assert_eq!(saved(&a)?.updates.skipped_version, "v0.7.1");
 
-    // Subsequent passive startup check suppresses the skipped version.
-    a.passive_update_check(None);
-    finish_update_check(&mut a)?;
-    assert!(a.update.is_none());
     assert!(matches!(a.update_check_state, UpdateCheckState::Skipped(_)));
-
-    // Toggle update channel -> persists to lmb.toml [updates].
-    a.activate(row_id("channel"), 1, None)?;
-    a.flush()?;
-    assert_eq!(saved(&a)?.updates.channel, "stable");
-
-    // Toggle check_updates off -> persists and disables startup check.
-    a.activate(row_id("check_on_startup"), 1, None)?;
-    a.flush()?;
-    assert!(!saved(&a)?.updates.check_on_startup);
-    assert!(!saved(&a)?.ui.check_updates);
-    a.passive_update_check(None);
-    assert!(a.update_job.is_none());
+    frame(&mut a)?;
+    assert!(!a.hits.iter().any(|h| matches!(h.node, UPDATE_APPLY | UPDATE_SKIP)));
     Ok(())
 }
 
@@ -2292,6 +2273,7 @@ fn gui_update_apply_downloads_verifies_sha256_and_preserves_user_files() -> Resu
         source: Some("github".into()),
     });
 
+    a.goto(Page::PreLaunch);
     frame(&mut a)?;
     click(&mut a, UPDATE_APPLY)?;
     assert!(a.task.as_ref().is_some_and(|t| t.update_progress.is_some()));
@@ -2947,6 +2929,7 @@ fn gui_update_rollback_button_restores_previous_version_and_lmb_toml() -> Result
         source: Some("github".into()),
     });
 
+    a.goto(Page::PreLaunch);
     frame(&mut a)?;
     click(&mut a, UPDATE_APPLY)?;
     finish_task(&mut a)?;

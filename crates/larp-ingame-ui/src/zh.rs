@@ -43,6 +43,17 @@ pub(super) fn label(s: &str) -> &str {
         "Also off when Vignette is off. Next start." => "关闭暗角也会禁用此项，下次启动生效。",
         "Ambient lighting quality" => "环境光质量",
         "Applied live" => "已即时应用",
+        "Applied live. Try LSFG instead for steadier FPS." => {
+            "已即时应用。建议改用小黄鸭（LSFG）插帧，帧率可能更稳。"
+        }
+        "Saved for the next frame reset. Try LSFG instead for steadier FPS." => {
+            "已保存，下次画面重置生效。建议改用小黄鸭（LSFG）插帧，帧率可能更稳。"
+        }
+        "Saved. Restart the game to apply. Try LSFG instead for steadier FPS." => {
+            "已保存，重启游戏生效。建议改用小黄鸭（LSFG）插帧，帧率可能更稳。"
+        }
+        "For steadier FPS, try Lossless Scaling (LSFG)." => "实测小黄鸭（LSFG）插帧时帧率更稳，建议试用。",
+        "Turn off built-in frame generation before using LSFG." => "使用小黄鸭插帧前，请先关闭内置帧生成。",
         "Applies at the next frame reset." => "下次画面重置时生效。",
         "Applies live while HDR grading is active." => "启用 HDR 调色时即时生效。",
         "Applies on foot and while driving." => "步行和驾驶时均生效。",
